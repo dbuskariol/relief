@@ -85,7 +85,7 @@ public struct FileEntry: Codable, Hashable, Identifiable, Sendable {
     public var createdAt: Date?
     public var category: FileCategory
     public var contentType: String?
-    public var resourceIdentifier: String?
+    public var resourceIdentifier: Data?
 
     public init(
         id: UUID = UUID(),
@@ -101,7 +101,7 @@ public struct FileEntry: Codable, Hashable, Identifiable, Sendable {
         createdAt: Date? = nil,
         category: FileCategory = .other,
         contentType: String? = nil,
-        resourceIdentifier: String? = nil
+        resourceIdentifier: Data? = nil
     ) {
         self.id = id
         self.path = path

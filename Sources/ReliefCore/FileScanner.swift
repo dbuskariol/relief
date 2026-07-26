@@ -11,6 +11,9 @@ public struct FileScanner: Sendable {
     private let concurrentDirectoryLimit: Int
 
     public init(concurrentDirectoryLimit: Int? = nil) {
+        // Use one bounded reader per active CPU up to the measured APFS
+        // throughput knee. Current Apple silicon is saturated by eight;
+        // larger pools add scheduling and filesystem-cache contention.
         let automaticLimit = min(max(ProcessInfo.processInfo.activeProcessorCount, 2), 8)
         self.concurrentDirectoryLimit = min(max(concurrentDirectoryLimit ?? automaticLimit, 1), 32)
     }
@@ -28,6 +31,11 @@ public struct FileScanner: Sendable {
         let startedAt = Date()
         let startedInstant = ContinuousClock.now
         let root = inputRoot.standardizedFileURL
+        var preparedOptions = options
+        preparedOptions.excludedPathPrefixes = options.excludedPathPrefixes.map {
+            URL(fileURLWithPath: $0).standardizedFileURL.path
+        }
+        let options = preparedOptions
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw ReliefError.inaccessiblePath(root.path)
@@ -35,7 +43,6 @@ public struct FileScanner: Sendable {
 
         let keys: Set<URLResourceKey> = [
             .isDirectoryKey,
-            .isRegularFileKey,
             .isSymbolicLinkKey,
             .isPackageKey,
             .isHiddenKey,
@@ -43,7 +50,6 @@ public struct FileScanner: Sendable {
             .totalFileAllocatedSizeKey,
             .contentModificationDateKey,
             .creationDateKey,
-            .contentTypeKey,
             .fileResourceIdentifierKey,
             .volumeIdentifierKey,
             .isVolumeKey,
@@ -68,7 +74,7 @@ public struct FileScanner: Sendable {
         rawEntries.reserveCapacity(64_000)
         var logicalTotal: Int64 = 0
         var allocatedTotal: Int64 = 0
-        var provisionalAllocatedResourceIdentifiers: Set<String> = []
+        var provisionalAllocatedResourceIdentifiers: Set<Data> = []
         provisionalAllocatedResourceIdentifiers.reserveCapacity(64_000)
         var lastProgressAt = ContinuousClock.now
         let clock = ContinuousClock()
@@ -210,10 +216,7 @@ public struct FileScanner: Sendable {
             .totalFileAllocatedSizeKey,
             .contentModificationDateKey,
             .creationDateKey,
-            .contentTypeKey,
-            .fileResourceIdentifierKey,
-            .volumeIdentifierKey,
-            .isVolumeKey
+            .fileResourceIdentifierKey
         ]
         let urls: [URL]
         do {
@@ -234,6 +237,8 @@ public struct FileScanner: Sendable {
         var entries: [FileEntry] = []
         var children: [URL] = []
         var issues: [ScanIssue] = []
+        var fileCategoryByExtension: [String: FileCategory] = [:]
+        fileCategoryByExtension.reserveCapacity(32)
         entries.reserveCapacity(urls.count)
         children.reserveCapacity(min(urls.count, 128))
 
@@ -241,33 +246,65 @@ public struct FileScanner: Sendable {
             if index.isMultiple(of: 128) {
                 try await control.checkpoint()
             }
-            let standardizedURL = url.standardizedFileURL
-            let path = standardizedURL.path
-            guard !shouldExclude(url: standardizedURL, path: path, options: options) else {
+            // Read metadata from the URL returned by `contentsOfDirectory` so
+            // its prefetched resource-value cache remains available. Build the
+            // stored path from the already-standardized parent to normalize
+            // aliases such as /tmp -> /private/tmp without rebuilding the
+            // metadata URL.
+            let normalizedURL = directory.appendingPathComponent(url.lastPathComponent)
+            let path = normalizedURL.path
+            guard !shouldExclude(url: normalizedURL, path: path, options: options) else {
                 continue
             }
             do {
-                let values = try standardizedURL.resourceValues(forKeys: keys)
+                let values = try url.resourceValues(forKeys: keys)
                 guard values.isSymbolicLink != true else { continue }
-                guard Self.shouldTraverse(
-                    stayOnVolume: options.stayOnVolume,
-                    rootVolumeID: rootVolumeID,
-                    itemVolumeID: String(describing: values.volumeIdentifier),
-                    itemIsVolumeRoot: values.isVolume == true
-                )
-                else {
-                    continue
-                }
-
                 let isDirectory = values.isDirectory == true
                 let isPackage = values.isPackage == true
+                if isDirectory, options.stayOnVolume {
+                    let boundaryValues = try url.resourceValues(
+                        forKeys: [.volumeIdentifierKey, .isVolumeKey]
+                    )
+                    guard Self.shouldTraverse(
+                        stayOnVolume: true,
+                        rootVolumeID: rootVolumeID,
+                        itemVolumeID: String(describing: boundaryValues.volumeIdentifier),
+                        itemIsVolumeRoot: boundaryValues.isVolume == true
+                    )
+                    else {
+                        continue
+                    }
+                }
                 let logicalSize = isDirectory ? 0 : Int64(values.fileSize ?? 0)
                 let allocatedSize = isDirectory
                     ? 0
                     : Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
+                let category: FileCategory
+                if isDirectory {
+                    category = Self.category(
+                        for: normalizedURL,
+                        contentType: UTType(filenameExtension: normalizedURL.pathExtension),
+                        isDirectory: true,
+                        isPackage: isPackage
+                    )
+                } else {
+                    let extensionName = normalizedURL.pathExtension.lowercased()
+                    if let cached = fileCategoryByExtension[extensionName] {
+                        category = cached
+                    } else {
+                        let resolved = Self.category(
+                            for: normalizedURL,
+                            contentType: UTType(filenameExtension: extensionName),
+                            isDirectory: false,
+                            isPackage: false
+                        )
+                        fileCategoryByExtension[extensionName] = resolved
+                        category = resolved
+                    }
+                }
                 let entry = FileEntry(
                     path: path,
-                    name: standardizedURL.lastPathComponent,
+                    name: normalizedURL.lastPathComponent,
                     isDirectory: isDirectory,
                     isPackage: isPackage,
                     isHidden: values.isHidden == true,
@@ -276,18 +313,13 @@ public struct FileScanner: Sendable {
                     descendantFileCount: isDirectory ? 0 : 1,
                     modifiedAt: values.contentModificationDate,
                     createdAt: values.creationDate,
-                    category: Self.category(
-                        for: standardizedURL,
-                        contentType: values.contentType,
-                        isDirectory: isDirectory,
-                        isPackage: isPackage
-                    ),
+                    category: category,
                     contentType: nil,
-                    resourceIdentifier: values.fileResourceIdentifier.map { String(describing: $0) }
+                    resourceIdentifier: values.fileResourceIdentifier as? Data
                 )
                 entries.append(entry)
                 if isDirectory, options.scanPackageContents || !isPackage {
-                    children.append(standardizedURL)
+                    children.append(normalizedURL)
                 }
             } catch {
                 issues.append(ScanIssue(path: path, message: Self.issueMessage(for: error)))
@@ -311,8 +343,7 @@ public struct FileScanner: Sendable {
             return true
         }
         return options.excludedPathPrefixes.contains { prefix in
-            let standardizedPrefix = URL(fileURLWithPath: prefix).standardizedFileURL.path
-            return path == standardizedPrefix || path.hasPrefix(standardizedPrefix + "/")
+            path == prefix || path.hasPrefix(prefix + "/")
         }
     }
 
@@ -331,7 +362,7 @@ public struct FileScanner: Sendable {
     }
 
     static func assignAllocatedStorageDeterministically(_ entries: inout [FileEntry]) {
-        var canonicalIndexByResourceIdentifier: [String: Int] = [:]
+        var canonicalIndexByResourceIdentifier: [Data: Int] = [:]
         canonicalIndexByResourceIdentifier.reserveCapacity(entries.count)
 
         for index in entries.indices {
@@ -508,7 +539,12 @@ public struct FileScanner: Sendable {
             modifiedAt: rootValues.contentModificationDate,
             createdAt: rootValues.creationDate,
             category: rootValues.isPackage == true
-                ? Self.category(for: root, contentType: rootValues.contentType, isDirectory: true, isPackage: true)
+                ? Self.category(
+                    for: root,
+                    contentType: UTType(filenameExtension: root.pathExtension),
+                    isDirectory: true,
+                    isPackage: true
+                )
                 : dominantCategory(in: rootAggregate) ?? .folder,
             contentType: nil,
             resourceIdentifier: nil
