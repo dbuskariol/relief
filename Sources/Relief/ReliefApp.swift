@@ -53,7 +53,7 @@ struct ReliefApp: App {
                 Button("Scan Folder or Volume…") { model.chooseAndScan() }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("Find Duplicates") { model.findDuplicates() }
-                    .disabled(model.selectedSnapshot == nil || model.isFindingDuplicates)
+                    .disabled(!model.hasSelectedScan || model.isFindingDuplicates)
             }
         }
 

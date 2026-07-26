@@ -33,7 +33,7 @@ struct ExploreView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityElement(children: .combine)
-            } else if model.selectedSnapshot == nil {
+            } else if !model.hasSelectedScan {
                 EmptyWorkspace(
                     symbol: "square.grid.3x3",
                     title: "No scan open",
@@ -74,8 +74,8 @@ struct ExploreView: View {
     }
 
     private var exploreSubtitle: String {
-        if let snapshot = model.selectedSnapshot {
-            return "\(snapshot.fileCount.formatted()) files · \(ByteCountFormatter.relief.string(fromByteCount: snapshot.totalSize))"
+        if let metadata = model.currentScanMetadata {
+            return "\(metadata.fileCount.formatted()) files · \(ByteCountFormatter.relief.string(fromByteCount: metadata.totalSize))"
         }
         return "Open a saved scan or start a new one."
     }
@@ -95,7 +95,7 @@ struct ExploreView: View {
             } label: {
                 Image(systemName: "chevron.left")
             }
-            .disabled(model.selectedSnapshot?.rootPath == model.focus)
+            .disabled(model.currentScanMetadata?.rootPath == model.focus)
             .reliefAccessibleControl("Up One Folder", help: "Show the parent folder in every Explore view.")
 
             BreadcrumbView()
@@ -184,9 +184,9 @@ struct ExploreView: View {
     }
 
     private var focusDisplayName: String {
-        guard let snapshot = model.selectedSnapshot else { return "this folder" }
-        if model.focus == snapshot.rootPath {
-            return snapshot.displayName
+        guard let metadata = model.currentScanMetadata else { return "this folder" }
+        if model.focus == metadata.rootPath {
+            return metadata.displayName
         }
         return URL(fileURLWithPath: model.focus).lastPathComponent
     }
@@ -234,9 +234,9 @@ private struct BreadcrumbView: View {
     }
 
     private var parts: [BreadcrumbPart] {
-        guard let snapshot = model.selectedSnapshot else { return [] }
-        let root = snapshot.rootPath
-        var result = [BreadcrumbPart(path: root, title: snapshot.displayName)]
+        guard let metadata = model.currentScanMetadata else { return [] }
+        let root = metadata.rootPath
+        var result = [BreadcrumbPart(path: root, title: metadata.displayName)]
         guard model.focus != root else { return result }
         let suffix = model.focus.dropFirst(root.count).split(separator: "/")
         var path = root

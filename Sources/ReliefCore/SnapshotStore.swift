@@ -93,48 +93,11 @@ public actor SnapshotStore {
         let signpostID = Self.signposter.makeSignpostID()
         let interval = Self.signposter.beginInterval("Save", id: signpostID)
         defer { Self.signposter.endInterval("Save", interval) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let destination = url(for: snapshot.id)
-        let temporary = directory
-            .appendingPathComponent(".\(snapshot.id.uuidString)-\(UUID().uuidString)")
-            .appendingPathExtension("relieftmp")
-        guard FileManager.default.createFile(atPath: temporary.path, contents: nil) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        var shouldRemoveTemporary = true
-        defer {
-            if shouldRemoveTemporary {
-                try? FileManager.default.removeItem(at: temporary)
-            }
-        }
-
-        let handle = try FileHandle(forWritingTo: temporary)
-        do {
-            let headerData = try encoder.encode(ArchiveHeader(snapshot: snapshot))
-            try handle.write(contentsOf: Self.archiveMagic)
-            try handle.write(contentsOf: Self.encodedUInt64(UInt64(headerData.count)))
-            try handle.write(contentsOf: headerData)
-
-            try await writeEntryChunks(
-                snapshot.entries,
-                to: handle,
-                progress: progress
-            )
-            try handle.synchronize()
-            try handle.close()
-        } catch {
-            try? handle.close()
-            throw error
-        }
-
-        if FileManager.default.fileExists(atPath: destination.path) {
-            _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary)
-        } else {
-            try FileManager.default.moveItem(at: temporary, to: destination)
-        }
-        shouldRemoveTemporary = false
-
-        let storageBytes = try fileSize(at: destination)
+        let storageBytes = try await DiskSnapshotIndex(url: destination).build(
+            from: snapshot,
+            progress: progress
+        )
         let summary = snapshot.summary(storageBytes: storageBytes)
         try encoder.encode(summary).write(
             to: summaryURL(for: snapshot.id),
@@ -228,6 +191,14 @@ public actor SnapshotStore {
         progress: (@Sendable (SnapshotLoadProgress) async -> Void)? = nil
     ) async throws -> ScanSnapshot {
         let scanURL = url(for: id)
+        if try isDiskIndex(at: scanURL) {
+            let snapshot = try await DiskSnapshotIndex(url: scanURL)
+                .materializedSnapshot(progress: progress)
+            guard snapshot.id == id, snapshot.rootEntry != nil else {
+                throw ReliefError.invalidSnapshot
+            }
+            return snapshot
+        }
         if try isCurrentArchive(at: scanURL) {
             let snapshot = try await loadCurrentArchive(at: scanURL, progress: progress)
             guard snapshot.id == id, snapshot.rootEntry != nil else {
@@ -247,7 +218,17 @@ public actor SnapshotStore {
         return snapshot
     }
 
-    public func summaries() throws -> [ScanSummary] {
+    public func diskIndex(id: UUID) throws -> DiskSnapshotIndex? {
+        let scanURL = url(for: id)
+        guard FileManager.default.fileExists(atPath: scanURL.path),
+              try isDiskIndex(at: scanURL)
+        else {
+            return nil
+        }
+        return DiskSnapshotIndex(url: scanURL)
+    }
+
+    public func summaries() async throws -> [ScanSummary] {
         guard FileManager.default.fileExists(atPath: directory.path) else {
             return []
         }
@@ -267,6 +248,17 @@ public actor SnapshotStore {
                var summary = try? decoder.decode(ScanSummary.self, from: data),
                summary.id == id {
                 summary.storageBytes = storageBytes
+                summaries.append(summary)
+                continue
+            }
+
+            if (try? isDiskIndex(at: url)) == true,
+               var summary = try? await DiskSnapshotIndex(url: url).metadata().summary {
+                summary.storageBytes = storageBytes
+                try? encoder.encode(summary).write(
+                    to: companionURL,
+                    options: [.atomic, .completeFileProtection]
+                )
                 summaries.append(summary)
                 continue
             }
@@ -341,6 +333,12 @@ public actor SnapshotStore {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         return try handle.read(upToCount: Self.archiveMagic.count) == Self.archiveMagic
+    }
+
+    private func isDiskIndex(at url: URL) throws -> Bool {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        return try handle.read(upToCount: 16) == Data("SQLite format 3\u{0}".utf8)
     }
 
     private func readCurrentArchiveHeader(at url: URL) throws -> ArchiveHeader {

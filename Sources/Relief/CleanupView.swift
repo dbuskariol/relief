@@ -33,7 +33,7 @@ struct CleanupView: View {
             }
             Divider()
 
-            if model.selectedSnapshot == nil {
+            if !model.hasSelectedScan {
                 EmptyWorkspace(
                     symbol: "eraser.line.dashed",
                     title: "No scan open",

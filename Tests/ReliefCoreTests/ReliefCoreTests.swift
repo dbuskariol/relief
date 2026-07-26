@@ -391,6 +391,55 @@ struct SnapshotStoreTests {
         #expect(await loadProgress.last?.fractionCompleted == 1)
     }
 
+    @Test("Disk-backed indexes answer hierarchy and analysis queries")
+    func diskBackedIndex() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        let snapshot = ScanSnapshot.demo(now: now)
+        let index = DiskSnapshotIndex(
+            url: directory.appendingPathComponent("snapshot.sqlite")
+        )
+
+        let bytes = try await index.build(from: snapshot)
+        let metadata = try await index.metadata()
+
+        #expect(bytes > 0)
+        #expect(metadata.id == snapshot.id)
+        #expect(metadata.entryCount == snapshot.entries.count)
+        #expect(try await index.children(of: snapshot.rootPath).count == 5)
+        #expect(try await index.search(
+            "xcode",
+            scopePath: snapshot.rootPath
+        ).map(\.name) == ["Xcode.xip"])
+        #expect(try await index.categorySummaries(
+            under: snapshot.rootPath
+        ).first?.category == .movie)
+        #expect(try await index.ageBuckets(
+            under: snapshot.rootPath,
+            now: now
+        ) == ScanAnalyzer().ageBuckets(in: snapshot, now: now))
+        #expect(try await index.largestFiles(limit: 1).first?.name == "Archive.mov")
+        let expectedOverview = ScanOverview(
+            index: ScanIndex.make(for: snapshot, now: snapshot.finishedAt)
+        )
+        #expect(try await index.overview() == expectedOverview)
+        let cleanupRule = CleanupRule(
+            name: "Old archives",
+            roots: [FileLocation(path: "\(snapshot.rootPath)/Downloads")],
+            filter: CleanupFilter(
+                minimumSize: 1_000_000,
+                olderThanDays: 30,
+                categories: [.archive],
+                includeHidden: true
+            )
+        )
+        #expect(try await index.cleanupCandidates(
+            for: cleanupRule,
+            now: now
+        ).map(\.name) == ["Xcode.xip", "Install.dmg"])
+    }
+
     @Test("Rules and cleanup history persist atomically")
     func ruleStoreRoundTrip() async throws {
         let directory = try makeTemporaryDirectory()

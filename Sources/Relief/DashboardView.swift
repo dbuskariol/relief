@@ -41,7 +41,7 @@ struct DashboardView: View {
                 }
             }
 
-            if let snapshot = model.selectedSnapshot {
+            if let snapshot = model.currentScanMetadata {
                 SectionHeader(title: "Current Scan", subtitle: snapshot.rootPath)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 12)], spacing: 12) {
                     StatPanel(

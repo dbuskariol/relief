@@ -88,7 +88,7 @@ public struct ScanIndex: Sendable {
     }
 }
 
-private struct FileEntryTopK {
+struct FileEntryTopK {
     private let limit: Int
     private var heap: [FileEntry] = []
 

@@ -14,11 +14,11 @@ struct InsightsView: View {
                 } label: {
                     Label(model.isFindingDuplicates ? "Hashing…" : "Find Duplicates", systemImage: "doc.on.doc")
                 }
-                .disabled(model.selectedSnapshot == nil || model.isFindingDuplicates)
+                .disabled(!model.hasSelectedScan || model.isFindingDuplicates)
                 .buttonStyle(.borderedProminent)
             }
         ) {
-            if model.selectedSnapshot == nil {
+            if !model.hasSelectedScan {
                 EmptyWorkspace(
                     symbol: "sparkles.rectangle.stack",
                     title: "Scan required",
@@ -213,4 +213,3 @@ private struct DuplicateGroupCard: View {
         }
     }
 }
-

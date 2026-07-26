@@ -131,6 +131,23 @@ private struct ScopeComputedState: Sendable {
     }
 }
 
+private struct DiskPresentationState: Sendable {
+    var metadata: ScanMetadata
+    var overview: ScanOverview
+    var rootEntries: [FileEntry]
+
+    static func load(from index: DiskSnapshotIndex) async throws -> DiskPresentationState {
+        let metadata = try await index.metadata()
+        async let overview = index.overview()
+        async let rootEntries = index.children(of: metadata.rootPath)
+        return try await DiskPresentationState(
+            metadata: metadata,
+            overview: overview,
+            rootEntries: rootEntries
+        )
+    }
+}
+
 @MainActor
 @Observable
 final class ReliefAppModel {
@@ -139,6 +156,7 @@ final class ReliefAppModel {
     var selectedSettingsCategory: ReliefSettingsCategory = .general
     var summaries: [ScanSummary] = []
     var selectedSnapshot: ScanSnapshot?
+    var selectedDiskMetadata: ScanMetadata?
     var scanProgress: ScanProgress?
     var scanLifecycle: ScanLifecycleState = .idle
     var fullDiskAccessStatus = FullDiskAccessProbe().check()
@@ -148,6 +166,7 @@ final class ReliefAppModel {
         didSet {
             guard oldValue != focusPath else { return }
             selectedEntryID = nil
+            scheduleVisibleEntries()
             scheduleSearch()
             scheduleScopeAnalysis()
         }
@@ -175,6 +194,12 @@ final class ReliefAppModel {
     var scopeCategorySummaries: [CategorySummary] = []
     var scopeActivityBuckets: [AgeBucket] = []
     var isAnalyzingScope = false
+    var diskVisibleEntries: [FileEntry] = []
+    var diskCategorySummaries: [CategorySummary] = []
+    var diskAgeBuckets: [AgeBucket] = []
+    var diskLargestFiles: [FileEntry] = []
+    var diskStaleLargeFiles: [FileEntry] = []
+    var diskCleanupEntries: [FileEntry] = []
     var selectedEntryID: UUID?
     var cleanupSelection: Set<UUID> = []
     var duplicateGroups: [DuplicateGroup] = []
@@ -201,7 +226,10 @@ final class ReliefAppModel {
     @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var scopeAnalysisTask: Task<Void, Never>?
+    @ObservationIgnored private var navigationTask: Task<Void, Never>?
     @ObservationIgnored private var computedState = SnapshotComputedState.empty
+    @ObservationIgnored private var selectedDiskIndex: DiskSnapshotIndex?
+    @ObservationIgnored private var diskCleanupEntriesByID: [UUID: FileEntry] = [:]
     @ObservationIgnored private var additionalCleanupEntriesByID: [UUID: FileEntry] = [:]
 
     init() {
@@ -225,10 +253,19 @@ final class ReliefAppModel {
         previewTask?.cancel()
         searchTask?.cancel()
         scopeAnalysisTask?.cancel()
+        navigationTask?.cancel()
     }
 
     var focus: String {
-        focusPath ?? selectedSnapshot?.rootPath ?? ""
+        focusPath ?? currentScanMetadata?.rootPath ?? ""
+    }
+
+    var currentScanMetadata: ScanMetadata? {
+        selectedDiskMetadata ?? selectedSnapshot.map { ScanMetadata(snapshot: $0) }
+    }
+
+    var hasSelectedScan: Bool {
+        currentScanMetadata != nil
     }
 
     var isScanning: Bool {
@@ -245,17 +282,21 @@ final class ReliefAppModel {
     }
 
     var permissionDeniedIssueCount: Int {
-        selectedSnapshot?.issues.lazy.filter(\.isPermissionDenied).count ?? 0
+        currentScanMetadata?.issues.lazy.filter(\.isPermissionDenied).count ?? 0
     }
 
     var visibleEntries: [FileEntry] {
-        guard let snapshot = selectedSnapshot else { return [] }
+        guard hasSelectedScan else { return [] }
         if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || categoryFilter != nil
             || activityFilter != nil
             || minimumSizeFilter > 0 {
             return searchResults
         }
+        if selectedDiskIndex != nil {
+            return diskVisibleEntries
+        }
+        guard let snapshot = selectedSnapshot else { return [] }
         return computedState.index.children(of: focus, in: snapshot)
     }
 
@@ -267,33 +308,36 @@ final class ReliefAppModel {
         }
         return visibleEntries.first { $0.id == selectedEntryID }
             ?? searchResults.first { $0.id == selectedEntryID }
+            ?? diskCleanupEntriesByID[selectedEntryID]
             ?? computedState.cleanupEntriesByID[selectedEntryID]
             ?? additionalCleanupEntriesByID[selectedEntryID]
     }
 
     var categorySummaries: [CategorySummary] {
-        computedState.index.categorySummaries
+        selectedDiskIndex == nil ? computedState.index.categorySummaries : diskCategorySummaries
     }
 
     var ageBuckets: [AgeBucket] {
-        computedState.index.ageBuckets
+        selectedDiskIndex == nil ? computedState.index.ageBuckets : diskAgeBuckets
     }
 
     var largestFiles: [FileEntry] {
-        computedState.index.largestFiles
+        selectedDiskIndex == nil ? computedState.index.largestFiles : diskLargestFiles
     }
 
     var staleLargeFiles: [FileEntry] {
-        computedState.index.staleLargeFiles
+        selectedDiskIndex == nil ? computedState.index.staleLargeFiles : diskStaleLargeFiles
     }
 
     var cleanupEntries: [FileEntry] {
-        computedState.index.cleanupEntries
+        selectedDiskIndex == nil ? computedState.index.cleanupEntries : diskCleanupEntries
     }
 
     var selectedCleanupEntries: [FileEntry] {
         return cleanupSelection.compactMap { id in
-            computedState.cleanupEntriesByID[id] ?? additionalCleanupEntriesByID[id]
+            diskCleanupEntriesByID[id]
+                ?? computedState.cleanupEntriesByID[id]
+                ?? additionalCleanupEntriesByID[id]
         }
     }
 
@@ -424,20 +468,26 @@ final class ReliefAppModel {
                 try Task.checkCancellation()
                 self.scanProgress?.phase = .indexing
                 self.scanProgress?.currentPath = "Preparing Explore views"
-                self.scanProgress?.fractionCompleted = nil
+                self.scanProgress?.fractionCompleted = 0
                 self.scanProgress?.estimatedTimeRemaining = nil
-                let computed = await Task.detached(priority: .userInitiated) {
-                    SnapshotComputedState.make(for: snapshot)
-                }.value
+                guard let index = try await self.snapshotStore.diskIndex(id: snapshot.id) else {
+                    throw ReliefError.invalidSnapshot
+                }
+                let presentation = try await DiskPresentationState.load(from: index)
                 try Task.checkCancellation()
-                self.apply(snapshot: snapshot, computed: computed)
+                self.scanProgress?.fractionCompleted = 1
+                self.apply(disk: index, presentation: presentation)
                 self.summaries = try await self.snapshotStore.summaries()
                 self.finishScan(id: scanID)
                 self.selectedSection = .explore
                 let accessFailures = snapshot.issues.lazy.filter(\.isPermissionDenied).count
-                self.notice = accessFailures == 0
-                    ? "Scanned \(snapshot.fileCount.formatted()) items in \(snapshot.duration.formatted(.number.precision(.fractionLength(1)))) seconds."
-                    : "Scan finished with \(accessFailures.formatted()) protected locations skipped. Review Full Disk Access."
+                if accessFailures == 0 {
+                    self.notice = "Scanned \(snapshot.fileCount.formatted()) items in \(snapshot.duration.formatted(.number.precision(.fractionLength(1)))) seconds."
+                } else if self.fullDiskAccessStatus.hasLikelyFullDiskAccess {
+                    self.notice = "Scan finished with \(accessFailures.formatted()) macOS system- or root-protected locations skipped."
+                } else {
+                    self.notice = "Scan finished with \(accessFailures.formatted()) protected locations skipped. Review Full Disk Access."
+                }
             } catch is CancellationError {
                 guard self.activeScanID == scanID else { return }
                 self.finishScan(id: scanID)
@@ -505,6 +555,15 @@ final class ReliefAppModel {
         loadTask = Task { [weak self] in
             guard let self else { return }
             do {
+                if let index = try await self.snapshotStore.diskIndex(id: id) {
+                    let presentation = try await DiskPresentationState.load(from: index)
+                    guard !Task.isCancelled else { return }
+                    self.apply(disk: index, presentation: presentation)
+                    self.isLoadingSnapshot = false
+                    self.snapshotLoadProgress = nil
+                    self.selectedSection = section
+                    return
+                }
                 let snapshot = try await self.snapshotStore.load(id: id) { progress in
                     await MainActor.run {
                         guard self.isLoadingSnapshot else { return }
@@ -531,10 +590,13 @@ final class ReliefAppModel {
         Task {
             do {
                 try await snapshotStore.delete(id: id)
-                if selectedSnapshot?.id == id {
+                if currentScanMetadata?.id == id {
                     selectedSnapshot = nil
+                    selectedDiskMetadata = nil
+                    selectedDiskIndex = nil
                     focusPath = nil
                     computedState = .empty
+                    resetDiskPresentation()
                     searchResults = []
                 }
                 summaries = try await snapshotStore.summaries()
@@ -552,10 +614,10 @@ final class ReliefAppModel {
     }
 
     func navigate(toPath path: String) {
-        guard let snapshot = selectedSnapshot else { return }
+        guard let metadata = currentScanMetadata else { return }
         let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
-        guard standardized == snapshot.rootPath
-                || standardized.hasPrefix(snapshot.rootPath == "/" ? "/" : snapshot.rootPath + "/")
+        guard standardized == metadata.rootPath
+                || standardized.hasPrefix(metadata.rootPath == "/" ? "/" : metadata.rootPath + "/")
         else {
             return
         }
@@ -568,9 +630,13 @@ final class ReliefAppModel {
     }
 
     func navigateUp() {
-        guard let snapshot = selectedSnapshot, focus != snapshot.rootPath else { return }
+        guard let metadata = currentScanMetadata, focus != metadata.rootPath else { return }
         let parent = URL(fileURLWithPath: focus).deletingLastPathComponent().path
-        navigate(toPath: parent.hasPrefix(snapshot.rootPath) ? parent : snapshot.rootPath)
+        navigate(
+            toPath: parent.hasPrefix(metadata.rootPath)
+                ? parent
+                : metadata.rootPath
+        )
     }
 
     func reveal(_ entry: FileEntry) {
@@ -582,13 +648,28 @@ final class ReliefAppModel {
     }
 
     func findDuplicates() {
-        guard let snapshot = selectedSnapshot else { return }
+        guard hasSelectedScan else { return }
         duplicateTask?.cancel()
         isFindingDuplicates = true
         duplicateProgress = "Preparing candidates"
         duplicateTask = Task { [weak self] in
             guard let self else { return }
-            let result = await DuplicateFinder().findDuplicates(in: snapshot.entries) { completed, total in
+            let entries: [FileEntry]
+            do {
+                if let index = self.selectedDiskIndex {
+                    entries = try await index.duplicateCandidates()
+                } else if let snapshot = self.selectedSnapshot {
+                    entries = snapshot.entries
+                } else {
+                    return
+                }
+            } catch {
+                self.isFindingDuplicates = false
+                self.errorMessage = error.localizedDescription
+                return
+            }
+            guard !Task.isCancelled else { return }
+            let result = await DuplicateFinder().findDuplicates(in: entries) { completed, total in
                 await MainActor.run {
                     self.duplicateProgress = "\(completed.formatted()) of \(total.formatted()) candidates"
                 }
@@ -601,12 +682,12 @@ final class ReliefAppModel {
     }
 
     func stageSelectedCleanup() {
-        guard let snapshot = selectedSnapshot else { return }
+        guard let metadata = currentScanMetadata else { return }
         let entries = selectedCleanupEntries
         guard !entries.isEmpty else { return }
         let rule = CleanupRule(
             name: "Manual cleanup",
-            roots: [FileLocation(path: snapshot.rootPath)],
+            roots: [FileLocation(path: metadata.rootPath)],
             filter: CleanupFilter(includeHidden: true, includePackages: false),
             action: .moveToTrash,
             limits: CleanupLimits(
@@ -618,7 +699,8 @@ final class ReliefAppModel {
     }
 
     func addToCleanup(_ entry: FileEntry) {
-        if computedState.cleanupEntriesByID[entry.id] == nil {
+        if computedState.cleanupEntriesByID[entry.id] == nil,
+           diskCleanupEntriesByID[entry.id] == nil {
             additionalCleanupEntriesByID[entry.id] = entry
         }
         cleanupSelection.insert(entry.id)
@@ -684,7 +766,21 @@ final class ReliefAppModel {
         previewTask = Task { [weak self] in
             guard let self else { return }
             let candidates: [FileEntry]
-            if let snapshot = self.selectedSnapshot,
+            if let index = self.selectedDiskIndex,
+               let metadata = self.selectedDiskMetadata,
+               rule.roots.allSatisfy({
+                   metadata.rootPath == $0.path
+                       || metadata.rootPath.hasPrefix($0.path == "/" ? "/" : $0.path + "/")
+                       || $0.path.hasPrefix(metadata.rootPath == "/" ? "/" : metadata.rootPath + "/")
+               }) {
+                do {
+                    candidates = try await index.cleanupCandidates(for: rule)
+                } catch {
+                    self.isPreviewingAutomation = false
+                    self.errorMessage = error.localizedDescription
+                    return
+                }
+            } else if let snapshot = self.selectedSnapshot,
                rule.roots.allSatisfy({ snapshot.rootPath == $0.path || snapshot.rootPath.hasPrefix($0.path + "/") || $0.path.hasPrefix(snapshot.rootPath + "/") }) {
                 candidates = CleanupEngine().candidates(for: rule, in: snapshot)
             } else {
@@ -775,6 +871,9 @@ final class ReliefAppModel {
     func installDemoScenario() {
         let snapshot = ScanSnapshot.demo()
         selectedSnapshot = snapshot
+        selectedDiskMetadata = nil
+        selectedDiskIndex = nil
+        resetDiskPresentation()
         computedState = SnapshotComputedState.make(for: snapshot)
         focusPath = snapshot.rootPath
         summaries = [snapshot.summary(storageBytes: 742_000)]
@@ -803,7 +902,11 @@ final class ReliefAppModel {
 
     private func apply(snapshot: ScanSnapshot, computed: SnapshotComputedState) {
         searchTask?.cancel()
+        navigationTask?.cancel()
         selectedSnapshot = snapshot
+        selectedDiskMetadata = nil
+        selectedDiskIndex = nil
+        resetDiskPresentation()
         computedState = computed
         searchText = ""
         categoryFilter = nil
@@ -818,6 +921,51 @@ final class ReliefAppModel {
         scheduleScopeAnalysis()
     }
 
+    private func apply(
+        disk index: DiskSnapshotIndex,
+        presentation: DiskPresentationState
+    ) {
+        searchTask?.cancel()
+        navigationTask?.cancel()
+        scopeAnalysisTask?.cancel()
+        selectedSnapshot = nil
+        selectedDiskMetadata = presentation.metadata
+        selectedDiskIndex = index
+        computedState = .empty
+        diskVisibleEntries = presentation.rootEntries
+        diskCategorySummaries = presentation.overview.categorySummaries
+        diskAgeBuckets = presentation.overview.ageBuckets
+        diskLargestFiles = presentation.overview.largestFiles
+        diskStaleLargeFiles = presentation.overview.staleLargeFiles
+        diskCleanupEntries = presentation.overview.cleanupEntries
+        diskCleanupEntriesByID = Dictionary(
+            uniqueKeysWithValues: diskCleanupEntries.map { ($0.id, $0) }
+        )
+        searchText = ""
+        categoryFilter = nil
+        activityFilter = nil
+        minimumSizeFilter = 0
+        searchResults = []
+        selectedEntryID = nil
+        cleanupSelection = []
+        additionalCleanupEntriesByID = [:]
+        duplicateGroups = []
+        focusPath = presentation.metadata.rootPath
+        scopeCategorySummaries = diskCategorySummaries
+        scopeActivityBuckets = diskAgeBuckets
+        isAnalyzingScope = false
+    }
+
+    private func resetDiskPresentation() {
+        diskVisibleEntries = []
+        diskCategorySummaries = []
+        diskAgeBuckets = []
+        diskLargestFiles = []
+        diskStaleLargeFiles = []
+        diskCleanupEntries = []
+        diskCleanupEntriesByID = [:]
+    }
+
     private func finishScan(id: UUID) {
         guard activeScanID == id else { return }
         scanLifecycle = .idle
@@ -828,7 +976,7 @@ final class ReliefAppModel {
 
     private func scheduleSearch() {
         searchTask?.cancel()
-        guard let snapshot = selectedSnapshot else {
+        guard hasSelectedScan else {
             searchResults = []
             isSearching = false
             return
@@ -849,6 +997,38 @@ final class ReliefAppModel {
         }
         searchResults = []
         isSearching = true
+        if let index = selectedDiskIndex {
+            searchTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(140))
+                guard !Task.isCancelled else { return }
+                do {
+                    let results = try await index.search(
+                        query,
+                        scopePath: scopePath,
+                        minimumSize: minimumSize,
+                        category: category,
+                        activityPeriod: activityPeriod
+                    )
+                    guard let self, !Task.isCancelled, self.focus == scopePath else {
+                        return
+                    }
+                    self.searchResults = results
+                    self.isSearching = false
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard let self, !Task.isCancelled else { return }
+                    self.isSearching = false
+                    self.errorMessage = error.localizedDescription
+                }
+            }
+            return
+        }
+        guard let snapshot = selectedSnapshot else {
+            searchResults = []
+            isSearching = false
+            return
+        }
         searchTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(140))
             guard !Task.isCancelled else { return }
@@ -870,21 +1050,50 @@ final class ReliefAppModel {
 
     private func scheduleScopeAnalysis() {
         scopeAnalysisTask?.cancel()
-        guard let snapshot = selectedSnapshot else {
+        guard let metadata = currentScanMetadata else {
             scopeCategorySummaries = []
             scopeActivityBuckets = []
             isAnalyzingScope = false
             return
         }
         let scopePath = focus
-        if scopePath == snapshot.rootPath {
-            scopeCategorySummaries = computedState.index.categorySummaries
-            scopeActivityBuckets = computedState.index.ageBuckets
+        if scopePath == metadata.rootPath {
+            scopeCategorySummaries = categorySummaries
+            scopeActivityBuckets = ageBuckets
             isAnalyzingScope = false
             return
         }
 
         isAnalyzingScope = true
+        if let index = selectedDiskIndex {
+            scopeAnalysisTask = Task { [weak self] in
+                do {
+                    async let categories = index.categorySummaries(under: scopePath)
+                    async let activity = index.ageBuckets(under: scopePath)
+                    let state = try await ScopeComputedState(
+                        categorySummaries: categories,
+                        activityBuckets: activity
+                    )
+                    guard let self, !Task.isCancelled, self.focus == scopePath else {
+                        return
+                    }
+                    self.scopeCategorySummaries = state.categorySummaries
+                    self.scopeActivityBuckets = state.activityBuckets
+                    self.isAnalyzingScope = false
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard let self, !Task.isCancelled else { return }
+                    self.isAnalyzingScope = false
+                    self.errorMessage = error.localizedDescription
+                }
+            }
+            return
+        }
+        guard let snapshot = selectedSnapshot else {
+            isAnalyzingScope = false
+            return
+        }
         scopeAnalysisTask = Task { [weak self] in
             let state = await Task.detached(priority: .userInitiated) {
                 ScopeComputedState.make(for: snapshot, scopePath: scopePath)
@@ -893,6 +1102,26 @@ final class ReliefAppModel {
             self.scopeCategorySummaries = state.categorySummaries
             self.scopeActivityBuckets = state.activityBuckets
             self.isAnalyzingScope = false
+        }
+    }
+
+    private func scheduleVisibleEntries() {
+        navigationTask?.cancel()
+        guard let index = selectedDiskIndex else { return }
+        let scopePath = focus
+        navigationTask = Task { [weak self] in
+            do {
+                let entries = try await index.children(of: scopePath)
+                guard let self, !Task.isCancelled, self.focus == scopePath else {
+                    return
+                }
+                self.diskVisibleEntries = entries
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.errorMessage = error.localizedDescription
+            }
         }
     }
 

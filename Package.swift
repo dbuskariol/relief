@@ -17,7 +17,12 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.9.4")
     ],
     targets: [
-        .target(name: "ReliefCore"),
+        .target(
+            name: "ReliefCore",
+            linkerSettings: [
+                .linkedLibrary("sqlite3")
+            ]
+        ),
         .executableTarget(
             name: "Relief",
             dependencies: [

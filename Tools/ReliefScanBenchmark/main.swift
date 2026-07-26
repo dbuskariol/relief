@@ -13,6 +13,12 @@ enum ReliefScanBenchmark {
             )
             return
         }
+        if arguments.first == "--disk-index", arguments.count == 2 {
+            try await benchmarkDiskIndex(
+                for: URL(fileURLWithPath: arguments[1])
+            )
+            return
+        }
         guard let path = arguments.first else {
             FileHandle.standardError.write(
                 Data(
@@ -20,6 +26,7 @@ enum ReliefScanBenchmark {
                     usage:
                       ReliefScanBenchmark <path> [workers]
                       ReliefScanBenchmark --snapshot <path-to-reliefscan> [--resave]
+                      ReliefScanBenchmark --disk-index <path-to-reliefscan>
 
                     """.utf8
                 )
@@ -84,6 +91,27 @@ enum ReliefScanBenchmark {
             print(String(format: "save_seconds: %.3f", saveSeconds))
             print("saved_bytes: \(summary.storageBytes)")
         }
+    }
+
+    private static func benchmarkDiskIndex(for url: URL) async throws {
+        guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let source = SnapshotStore(directory: url.deletingLastPathComponent())
+        let snapshot = try await source.load(id: id)
+        let temporaryDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ReliefDiskIndexBenchmark-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+        let databaseURL = temporaryDirectory.appendingPathComponent("snapshot.sqlite")
+        let index = DiskSnapshotIndex(url: databaseURL)
+        let clock = ContinuousClock()
+        let started = clock.now
+        let bytes = try await index.build(from: snapshot)
+        let elapsed = seconds(started.duration(to: clock.now))
+
+        print("entries: \(snapshot.entries.count)")
+        print(String(format: "disk_index_seconds: %.3f", elapsed))
+        print("disk_index_bytes: \(bytes)")
     }
 
     private static func seconds(_ duration: Duration) -> Double {

@@ -391,6 +391,66 @@ public enum SavedScanAvailability: String, Codable, Sendable {
     case requiresRescan
 }
 
+public struct ScanMetadata: Identifiable, Hashable, Sendable {
+    public var id: UUID
+    public var rootPath: String
+    public var volumeName: String?
+    public var startedAt: Date
+    public var finishedAt: Date
+    public var options: ScanOptions
+    public var issues: [ScanIssue]
+    public var entryCount: Int
+    public var summary: ScanSummary
+
+    public init(
+        id: UUID,
+        rootPath: String,
+        volumeName: String?,
+        startedAt: Date,
+        finishedAt: Date,
+        options: ScanOptions,
+        issues: [ScanIssue],
+        entryCount: Int,
+        summary: ScanSummary
+    ) {
+        self.id = id
+        self.rootPath = rootPath
+        self.volumeName = volumeName
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.options = options
+        self.issues = issues
+        self.entryCount = entryCount
+        self.summary = summary
+    }
+
+    public init(snapshot: ScanSnapshot, storageBytes: Int64 = 0) {
+        self.init(
+            id: snapshot.id,
+            rootPath: snapshot.rootPath,
+            volumeName: snapshot.volumeName,
+            startedAt: snapshot.startedAt,
+            finishedAt: snapshot.finishedAt,
+            options: snapshot.options,
+            issues: snapshot.issues,
+            entryCount: snapshot.entries.count,
+            summary: snapshot.summary(storageBytes: storageBytes)
+        )
+    }
+
+    public var displayName: String {
+        if rootPath == "/" {
+            return volumeName ?? "Startup Volume"
+        }
+        let name = URL(fileURLWithPath: rootPath).lastPathComponent
+        return name.isEmpty ? (volumeName ?? rootPath) : name
+    }
+
+    public var totalSize: Int64 { summary.totalSize }
+    public var fileCount: Int { summary.fileCount }
+    public var duration: TimeInterval { finishedAt.timeIntervalSince(startedAt) }
+}
+
 public struct ScanSummary: Codable, Hashable, Identifiable, Sendable {
     public var id: UUID
     public var rootPath: String
@@ -439,7 +499,7 @@ public struct ScanSummary: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-public struct CategorySummary: Identifiable, Hashable, Sendable {
+public struct CategorySummary: Codable, Identifiable, Hashable, Sendable {
     public var category: FileCategory
     public var size: Int64
     public var fileCount: Int
@@ -453,7 +513,7 @@ public struct CategorySummary: Identifiable, Hashable, Sendable {
     }
 }
 
-public enum FileActivityPeriod: String, CaseIterable, Identifiable, Sendable {
+public enum FileActivityPeriod: String, Codable, CaseIterable, Identifiable, Sendable {
     case thisWeek
     case thisMonth
     case oneToSixMonths
@@ -490,7 +550,7 @@ public enum FileActivityPeriod: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-public struct AgeBucket: Identifiable, Hashable, Sendable {
+public struct AgeBucket: Codable, Identifiable, Hashable, Sendable {
     public var period: FileActivityPeriod
     public var size: Int64
     public var fileCount: Int
@@ -502,6 +562,46 @@ public struct AgeBucket: Identifiable, Hashable, Sendable {
         self.size = size
         self.fileCount = fileCount
     }
+}
+
+public struct ScanOverview: Codable, Hashable, Sendable {
+    public var categorySummaries: [CategorySummary]
+    public var ageBuckets: [AgeBucket]
+    public var largestFiles: [FileEntry]
+    public var staleLargeFiles: [FileEntry]
+    public var cleanupEntries: [FileEntry]
+
+    public init(
+        categorySummaries: [CategorySummary],
+        ageBuckets: [AgeBucket],
+        largestFiles: [FileEntry],
+        staleLargeFiles: [FileEntry],
+        cleanupEntries: [FileEntry]
+    ) {
+        self.categorySummaries = categorySummaries
+        self.ageBuckets = ageBuckets
+        self.largestFiles = largestFiles
+        self.staleLargeFiles = staleLargeFiles
+        self.cleanupEntries = cleanupEntries
+    }
+
+    public init(index: ScanIndex) {
+        self.init(
+            categorySummaries: index.categorySummaries,
+            ageBuckets: index.ageBuckets,
+            largestFiles: index.largestFiles,
+            staleLargeFiles: index.staleLargeFiles,
+            cleanupEntries: index.cleanupEntries
+        )
+    }
+
+    public static let empty = ScanOverview(
+        categorySummaries: [],
+        ageBuckets: [],
+        largestFiles: [],
+        staleLargeFiles: [],
+        cleanupEntries: []
+    )
 }
 
 public struct DuplicateGroup: Codable, Hashable, Identifiable, Sendable {
