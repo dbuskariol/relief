@@ -459,6 +459,7 @@ final class ReliefAppModel {
 
     func refreshSystemAccess() {
         fullDiskAccessStatus = FullDiskAccessProbe().check()
+        scheduledServiceStatus = Self.agentService.status
     }
 
     func openFullDiskAccessSettings() {
@@ -468,6 +469,10 @@ final class ReliefAppModel {
             return
         }
         NSWorkspace.shared.open(url)
+    }
+
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
     }
 
     func showSettings(_ category: ReliefSettingsCategory) {
@@ -667,8 +672,18 @@ final class ReliefAppModel {
     func setScheduledServiceEnabled(_ enabled: Bool) {
         do {
             if enabled {
+                guard scheduledServiceStatus != .enabled,
+                      scheduledServiceStatus != .requiresApproval
+                else {
+                    return
+                }
                 try Self.agentService.register()
             } else {
+                guard scheduledServiceStatus != .notRegistered,
+                      scheduledServiceStatus != .notFound
+                else {
+                    return
+                }
                 try Self.agentService.unregister()
             }
             scheduledServiceStatus = Self.agentService.status

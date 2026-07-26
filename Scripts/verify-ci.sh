@@ -26,6 +26,8 @@ INFO="$ROOT_DIR/dist/Relief.app/Contents/Info.plist"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO")" == "0.1.0" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$INFO")" == "26.0" ]]
 [[ -x "$ROOT_DIR/dist/Relief.app/Contents/MacOS/Relief" ]]
-[[ -x "$ROOT_DIR/dist/Relief.app/Contents/MacOS/ReliefAgent" ]]
+[[ -x "$ROOT_DIR/dist/Relief.app/Contents/Resources/ReliefAgent" ]]
+AGENT_PLIST="$ROOT_DIR/dist/Relief.app/Contents/Library/LaunchAgents/com.relief.mac.agent.plist"
+[[ "$(/usr/bin/plutil -extract BundleProgram raw -o - "$AGENT_PLIST")" == "Contents/Resources/ReliefAgent" ]]
 [[ -f "$ROOT_DIR/dist/Relief.app/Contents/Resources/PrivacyInfo.xcprivacy" ]]
 printf 'Relief CI verification passed.\n'

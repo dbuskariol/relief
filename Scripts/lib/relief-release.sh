@@ -111,7 +111,7 @@ relief_assert_developer_id_signature() {
 relief_assert_release_app() {
   local app="$1"
   local expected_team="${2:-}"
-  local info executable architectures key entitlements version build team sparkle_code
+  local info executable agent_plist architectures agent_architectures key entitlements version build team sparkle_code
   [[ -d "$app" ]] || relief_fail "app not found: $app"
   info="$app/Contents/Info.plist"
   /usr/bin/plutil -lint "$info" >/dev/null || relief_fail 'invalid app Info.plist'
@@ -135,8 +135,13 @@ relief_assert_release_app() {
   [[ "$key" != "REPLACE_WITH_RELIEF_SPARKLE_PUBLIC_KEY" && "$key" =~ ^[A-Za-z0-9+/=]{40,}$ ]] \
     || relief_fail 'a product-specific Sparkle public key has not been embedded'
   executable="$app/Contents/MacOS/Relief"
-  [[ -x "$executable" && -x "$app/Contents/MacOS/ReliefAgent" ]] \
+  [[ -x "$executable" && -x "$app/Contents/Resources/ReliefAgent" ]] \
     || relief_fail 'app or scheduled runner executable is missing'
+  agent_plist="$app/Contents/Library/LaunchAgents/com.relief.mac.agent.plist"
+  /usr/bin/plutil -lint "$agent_plist" >/dev/null \
+    || relief_fail 'scheduled runner LaunchAgent plist is missing or invalid'
+  [[ "$(relief_plist_value BundleProgram "$agent_plist")" == "Contents/Resources/ReliefAgent" ]] \
+    || relief_fail 'scheduled runner LaunchAgent points to an unexpected executable'
   [[ -f "$app/Contents/Resources/PrivacyInfo.xcprivacy" ]] \
     || relief_fail 'privacy manifest is missing'
   /usr/bin/plutil -lint "$app/Contents/Resources/PrivacyInfo.xcprivacy" >/dev/null \
@@ -151,7 +156,7 @@ relief_assert_release_app() {
     || relief_fail 'nested app signature verification failed'
   relief_assert_developer_id_signature "$app" "$expected_team" 1
   team="$(relief_signature_team "$app")"
-  relief_assert_developer_id_signature "$app/Contents/MacOS/ReliefAgent" "$team" 1
+  relief_assert_developer_id_signature "$app/Contents/Resources/ReliefAgent" "$team" 1
   for sparkle_code in \
     "$app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Installer.xpc" \
     "$app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Downloader.xpc" \
@@ -165,6 +170,9 @@ relief_assert_release_app() {
   architectures="$(/usr/bin/lipo -archs "$executable")"
   [[ " $architectures " == *" arm64 "* && " $architectures " == *" x86_64 "* ]] \
     || relief_fail "release is not universal: $architectures"
+  agent_architectures="$(/usr/bin/lipo -archs "$app/Contents/Resources/ReliefAgent")"
+  [[ " $agent_architectures " == *" arm64 "* && " $agent_architectures " == *" x86_64 "* ]] \
+    || relief_fail "scheduled runner is not universal: $agent_architectures"
   entitlements="$(/usr/bin/mktemp -t relief-entitlements.XXXXXX)"
   /usr/bin/codesign -d --entitlements :- "$app" >"$entitlements" 2>/dev/null \
     || { /bin/rm -f "$entitlements"; relief_fail 'cannot inspect entitlements'; }

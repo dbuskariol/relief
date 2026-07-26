@@ -102,16 +102,25 @@ struct SettingsView: View {
                     detail: serviceDetail,
                     systemImage: "clock.badge.checkmark"
                 ) {
-                    Toggle(
-                        "Enabled",
-                        isOn: Binding(
-                            get: { model.scheduledServiceStatus == .enabled },
-                            set: { model.setScheduledServiceEnabled($0) }
+                    HStack(spacing: 10) {
+                        if model.scheduledServiceStatus == .requiresApproval {
+                            Button("Login Items") {
+                                model.openLoginItemsSettings()
+                            }
+                        }
+                        Toggle(
+                            "Enabled",
+                            isOn: Binding(
+                                get: {
+                                    model.scheduledServiceStatus == .enabled
+                                        || model.scheduledServiceStatus == .requiresApproval
+                                },
+                                set: { model.setScheduledServiceEnabled($0) }
+                            )
                         )
-                    )
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .disabled(model.scheduledServiceStatus == .notFound)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                    }
                 }
                 SettingsDivider()
                 Text("macOS owns registration and launch timing. ReliefAgent evaluates due rules with explicit roots and safety limits, then exits.")
@@ -248,7 +257,9 @@ struct SettingsView: View {
         case .notRegistered: "Not registered"
         case .enabled: "Enabled by macOS"
         case .requiresApproval: "Needs approval in Login Items"
-        case .notFound: "The embedded runner is unavailable in this build"
+        // macOS 26 reports .notFound when this valid bundled service has no
+        // Background Task Management record yet. Registration creates it.
+        case .notFound: "Not registered"
         @unknown default: "Unknown status"
         }
     }
