@@ -14,6 +14,7 @@ Scan a chosen folder, volume, or the startup disk, then move through the result 
 - Activity groups descendant files by modification age, then opens a navigable result table for the selected period.
 - A single click opens folders in every view. Files remain selected for Info, Finder, reveal, and cleanup actions.
 - The Info control opens a native trailing inspector for the selected file or current folder without displacing the navigation sidebar.
+- The inspector has a stable column contract and the Explore controls keep one consistent two-row hierarchy, including during live window resizing.
 - Breadcrumbs and Up preserve the active view while moving through the saved hierarchy.
 - Search is scoped to the current folder and composes with type, activity, and minimum-size filters.
 
@@ -63,6 +64,8 @@ Insights turns the open scan into reviewable starting points:
 Duplicate analysis is deliberately separate from scanning. Relief groups regular files by logical size, compares the first and last 64 KiB, and streams full SHA-256 only for candidates that still match. File contents are never mapped wholesale into memory, and no file is called a duplicate until its complete content hash matches.
 
 Cleanup is a review workflow. Selected files are revalidated against the live filesystem immediately before Relief moves them to macOS Trash. Relief never empties Trash and never directly unlinks a cleanup candidate.
+
+Cleanup candidates are disclosed in 250-item pages. This bounds native table construction for very large scans while preserving the complete query-backed candidate set and explicit selection workflow.
 
 Before a move, Relief verifies that the item:
 

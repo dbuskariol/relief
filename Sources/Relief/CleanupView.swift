@@ -3,6 +3,7 @@ import SwiftUI
 
 struct CleanupView: View {
     @Environment(ReliefAppModel.self) private var model
+    @State private var visibleLimit = 250
 
     var body: some View {
         @Bindable var model = model
@@ -72,39 +73,64 @@ struct CleanupView: View {
                         )
                         .padding(20)
                     } else {
-                        Table(cleanupEntries, selection: $model.cleanupSelection) {
-                            TableColumn("Name") { entry in
-                                HStack(spacing: 7) {
-                                    EntryIcon(entry: entry)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(entry.name)
-                                        Text(entry.parentPath)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
+                        VStack(spacing: 0) {
+                            Table(visibleCleanupEntries, selection: $model.cleanupSelection) {
+                                TableColumn("Name") { entry in
+                                    HStack(spacing: 7) {
+                                        EntryIcon(entry: entry)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(entry.name)
+                                            Text(entry.parentPath)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                        }
+                                    }
+                                    .contextMenu {
+                                        Button("Reveal in Finder") { model.reveal(entry) }
+                                        Button("Open") { model.open(entry) }
                                     }
                                 }
-                                .contextMenu {
-                                    Button("Reveal in Finder") { model.reveal(entry) }
-                                    Button("Open") { model.open(entry) }
+                                .width(min: 280, ideal: 520)
+                                TableColumn("Reason") { entry in
+                                    Text(reason(for: entry))
+                                        .foregroundStyle(reasonColor(for: entry))
                                 }
+                                .width(min: 130, ideal: 180)
+                                TableColumn("Modified") { entry in
+                                    Text(entry.modifiedAt?.formatted(date: .abbreviated, time: .omitted) ?? "—")
+                                }
+                                .width(105)
+                                TableColumn("Size") { entry in
+                                    Text(ByteCountFormatter.relief.string(fromByteCount: entry.effectiveSize))
+                                        .monospacedDigit()
+                                }
+                                .width(90)
                             }
-                            .width(min: 280, ideal: 520)
-                            TableColumn("Reason") { entry in
-                                Text(reason(for: entry))
-                                    .foregroundStyle(reasonColor(for: entry))
+
+                            if visibleCleanupEntries.count < cleanupEntries.count {
+                                Divider()
+                                HStack {
+                                    Text(
+                                        "Showing \(visibleCleanupEntries.count.formatted()) of \(cleanupEntries.count.formatted()) candidates"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("Show More") {
+                                        visibleLimit = min(
+                                            visibleLimit + 250,
+                                            cleanupEntries.count
+                                        )
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .reliefTooltip("Show the next 250 cleanup candidates.")
+                                }
+                                .padding(.horizontal, 14)
+                                .frame(height: 38)
+                                .background(.bar)
                             }
-                            .width(min: 130, ideal: 180)
-                            TableColumn("Modified") { entry in
-                                Text(entry.modifiedAt?.formatted(date: .abbreviated, time: .omitted) ?? "—")
-                            }
-                            .width(105)
-                            TableColumn("Size") { entry in
-                                Text(ByteCountFormatter.relief.string(fromByteCount: entry.effectiveSize))
-                                    .monospacedDigit()
-                            }
-                            .width(90)
                         }
                     }
                 }
@@ -113,10 +139,17 @@ struct CleanupView: View {
         .background(ReliefTheme.background)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .navigationTitle("Cleanup")
+        .onChange(of: model.currentScanMetadata?.id) {
+            visibleLimit = 250
+        }
     }
 
     private var cleanupEntries: [FileEntry] {
         model.cleanupEntries
+    }
+
+    private var visibleCleanupEntries: [FileEntry] {
+        Array(cleanupEntries.prefix(visibleLimit))
     }
 
     private var suggestedEntries: [FileEntry] {

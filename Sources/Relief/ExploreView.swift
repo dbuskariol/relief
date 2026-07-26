@@ -66,7 +66,7 @@ struct ExploreView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
+            .inspectorColumnWidth(300)
         }
     }
 
@@ -78,20 +78,14 @@ struct ExploreView: View {
     }
 
     private var exploreToolbar: some View {
-        ViewThatFits(in: .horizontal) {
+        VStack(spacing: 8) {
+            navigationControls
             HStack(spacing: 10) {
-                navigationControls
-                filterControls(includesSearchStatus: true)
+                Spacer(minLength: 0)
+                filterControls
             }
-            VStack(spacing: 8) {
-                navigationControls
-                HStack(spacing: 10) {
-                    Spacer(minLength: 0)
-                    filterControls(includesSearchStatus: false)
-                }
-                searchStatus
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
+            searchStatus
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .controlSize(.small)
         .padding(.horizontal, 14)
@@ -115,7 +109,7 @@ struct ExploreView: View {
     }
 
     @ViewBuilder
-    private func filterControls(includesSearchStatus: Bool) -> some View {
+    private var filterControls: some View {
         @Bindable var model = model
         HStack(spacing: 10) {
             if let period = model.activityFilter {
@@ -152,9 +146,6 @@ struct ExploreView: View {
                 .textFieldStyle(.roundedBorder)
                 .frame(minWidth: 120, idealWidth: 220, maxWidth: 220)
                 .accessibilityLabel("Search current folder")
-            if includesSearchStatus {
-                searchStatus
-            }
         }
     }
 
