@@ -129,9 +129,7 @@ public struct FileScanner: Sendable {
                 elapsed: await control.activeElapsed(since: startedInstant)
             )
         )
-        rawEntries = Self.assignAllocatedStorageDeterministically(rawEntries)
-        logicalTotal = rawEntries.reduce(0) { $0 + $1.logicalSize }
-        allocatedTotal = rawEntries.reduce(0) { $0 + $1.allocatedSize }
+        Self.assignAllocatedStorageDeterministically(&rawEntries)
         let entries = try await aggregateDirectories(
             root: root,
             rootValues: rootValues,
@@ -309,33 +307,30 @@ public struct FileScanner: Sendable {
         return !itemIsVolumeRoot && itemVolumeID == rootVolumeID
     }
 
-    static func assignAllocatedStorageDeterministically(_ entries: [FileEntry]) -> [FileEntry] {
-        var result = entries
+    static func assignAllocatedStorageDeterministically(_ entries: inout [FileEntry]) {
         var canonicalIndexByResourceIdentifier: [String: Int] = [:]
         canonicalIndexByResourceIdentifier.reserveCapacity(entries.count)
 
-        for index in result.indices where !result[index].isDirectory {
-            guard let identifier = result[index].resourceIdentifier else { continue }
+        for index in entries.indices {
+            let identifier = entries[index].resourceIdentifier
+            entries[index].resourceIdentifier = nil
+            guard !entries[index].isDirectory, let identifier else { continue }
             guard let canonicalIndex = canonicalIndexByResourceIdentifier[identifier] else {
                 canonicalIndexByResourceIdentifier[identifier] = index
                 continue
             }
 
-            if result[index].path < result[canonicalIndex].path {
-                result[index].allocatedSize = max(
-                    result[index].allocatedSize,
-                    result[canonicalIndex].allocatedSize
+            if entries[index].path < entries[canonicalIndex].path {
+                entries[index].allocatedSize = max(
+                    entries[index].allocatedSize,
+                    entries[canonicalIndex].allocatedSize
                 )
-                result[canonicalIndex].allocatedSize = 0
+                entries[canonicalIndex].allocatedSize = 0
                 canonicalIndexByResourceIdentifier[identifier] = index
             } else {
-                result[index].allocatedSize = 0
+                entries[index].allocatedSize = 0
             }
         }
-        for index in result.indices {
-            result[index].resourceIdentifier = nil
-        }
-        return result
     }
 
     private func aggregateDirectories(
@@ -409,11 +404,6 @@ public struct FileScanner: Sendable {
             var bytesByCategory = CategoryBytes()
         }
 
-        struct DirectoryWork {
-            var index: Int
-            var depth: Int
-        }
-
         func dominantCategory(in aggregate: Aggregate) -> FileCategory? {
             var best: (category: FileCategory, bytes: Int64)?
             for category in FileCategory.allCases {
@@ -432,8 +422,7 @@ public struct FileScanner: Sendable {
         }
 
         var aggregateByPath: [String: Aggregate] = [:]
-        var directories: [DirectoryWork] = []
-        directories.reserveCapacity(max(rawEntries.count / 8, 1))
+        var directoryIndexesByDepth: [[Int]] = []
         aggregateByPath[root.path] = Aggregate()
         for (index, entry) in rawEntries.enumerated() {
             if index.isMultiple(of: 4_096) {
@@ -441,7 +430,13 @@ public struct FileScanner: Sendable {
                 try await control.checkpoint()
             }
             if entry.isDirectory {
-                directories.append(DirectoryWork(index: index, depth: pathDepth(entry.path)))
+                let depth = pathDepth(entry.path)
+                if directoryIndexesByDepth.count <= depth {
+                    directoryIndexesByDepth.append(
+                        contentsOf: repeatElement([], count: depth - directoryIndexesByDepth.count + 1)
+                    )
+                }
+                directoryIndexesByDepth[depth].append(index)
                 continue
             }
             let parent = entry.parentPath
@@ -455,22 +450,25 @@ public struct FileScanner: Sendable {
 
         // Fold each directory into its parent once, deepest first. This avoids
         // the old O(files × path depth) ancestor walk on very large scans.
-        directories.sort { $0.depth > $1.depth }
-        for (offset, directory) in directories.enumerated() {
-            if offset.isMultiple(of: 2_048) {
-                try Task.checkCancellation()
-                try await control.checkpoint()
+        var foldedDirectoryCount = 0
+        for indexes in directoryIndexesByDepth.reversed() {
+            for directoryIndex in indexes {
+                if foldedDirectoryCount.isMultiple(of: 2_048) {
+                    try Task.checkCancellation()
+                    try await control.checkpoint()
+                }
+                foldedDirectoryCount += 1
+                let entry = rawEntries[directoryIndex]
+                let aggregate = aggregateByPath[entry.path, default: Aggregate()]
+                let parent = entry.parentPath
+                guard Self.isWithinRoot(parent, rootPath: root.path) else { continue }
+                var parentAggregate = aggregateByPath[parent, default: Aggregate()]
+                parentAggregate.logical += aggregate.logical
+                parentAggregate.allocated += aggregate.allocated
+                parentAggregate.files += aggregate.files
+                parentAggregate.bytesByCategory.merge(aggregate.bytesByCategory)
+                aggregateByPath[parent] = parentAggregate
             }
-            let entry = rawEntries[directory.index]
-            let aggregate = aggregateByPath[entry.path, default: Aggregate()]
-            let parent = entry.parentPath
-            guard Self.isWithinRoot(parent, rootPath: root.path) else { continue }
-            var parentAggregate = aggregateByPath[parent, default: Aggregate()]
-            parentAggregate.logical += aggregate.logical
-            parentAggregate.allocated += aggregate.allocated
-            parentAggregate.files += aggregate.files
-            parentAggregate.bytesByCategory.merge(aggregate.bytesByCategory)
-            aggregateByPath[parent] = parentAggregate
         }
 
         let rootAggregate = aggregateByPath[root.path]
