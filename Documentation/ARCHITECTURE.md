@@ -22,7 +22,7 @@ There is no privileged helper, daemon, kernel extension, system extension, XPC s
 6. Files become compact value-type `FileEntry` records. The coordinating task applies stable resource identifiers centrally so hard links cannot count allocated bytes more than once.
 7. Progress is coalesced to a 100 ms cadence and delivered through an async `@Sendable` callback.
 8. A cancellable bottom-up fold computes directory logical bytes, unique allocated bytes, and descendant file counts in linear time over entries and directories.
-9. The completed snapshot is encoded as a binary property list and atomically replaced in Application Support.
+9. The completed snapshot streams into a normalized SQLite database in a temporary file. Relief writes the bounded overview and metadata, creates the minimum query indexes, synchronizes the file, and atomically publishes it in Application Support.
 
 There is no content hashing, thumbnailing, Quick Look generation, MIME sniffing, network access, or main-actor filesystem work in the scan hot path.
 
@@ -30,7 +30,7 @@ There is no content hashing, thumbnailing, Quick Look generation, MIME sniffing,
 
 `OSSignposter` records scan intervals under subsystem `com.relief.mac`. Instruments is the authority for regression work; intuition is not.
 
-`ReliefScanBenchmark` exercises the same release scanner with an explicit worker count. On the development 8-core Apple M2 MacBook Air, eight workers measured 2.24× the one-worker throughput on Visual Studio Code.app (3,070 entries) and 2.19× on Xcode.app (147,011 entries). These numbers establish a local regression baseline, not a cross-machine guarantee.
+`ReliefScanBenchmark` exercises the same release scanner with an explicit worker count and can independently time archive loading or SQLite snapshot construction. On the development 8-core Apple M2 MacBook Air, `/Applications` (438,613 entries) completed in 5.98 seconds and the startup volume (6,782,850 entries) completed traversal in 184.8 seconds. Building the exact startup-volume query store took 18.47 seconds and produced a 1.811 GB database. These numbers establish a local regression baseline, not a cross-machine guarantee.
 
 ## Filesystem authorization
 
@@ -43,15 +43,18 @@ Bookmarks do not bypass TCC, and Full Disk Access does not replace explicit clea
 
 ## Saved scans and indexed views
 
-`ScanSnapshot` is a flat immutable metadata index. A flat representation avoids deeply recursive decoding and keeps search cache-friendly. When a snapshot opens, Relief builds path-to-child and identifier-to-entry indexes, category and age summaries, and bounded largest/stale/cleanup lists once on a detached task. Views then read those immutable caches instead of rescanning or resorting the full entry array during SwiftUI updates:
+An active scan uses flat `FileEntry` values for deterministic hard-link allocation and the cancellable bottom-up directory fold. Persistence converts that transient working set into an immutable, normalized SQLite database with integer parent identifiers. A saved scan does not decode or retain the full entry set.
 
-- immediate children for treemap/list navigation;
-- case- and diacritic-insensitive path search;
-- category totals;
-- modification-age buckets;
-- largest and stale-file indexes.
+The schema deliberately uses a small index set:
 
-Interactive search is debounced and runs away from the main actor. Each new query cancels the previous task, while unfiltered folder navigation stays effectively constant-time through the child index.
+- a partial unique directory-path index resolves navigation roots;
+- a covering parent/allocated-size/name index returns one sorted folder level;
+- recursive common-table expressions scope category, activity, search, duplicate, and cleanup queries;
+- scan-time overview metadata stores category and age totals plus bounded largest, stale, and cleanup lists.
+
+The read actor opens SQLite query-only with a 32 MiB page cache and a bounded 256 MiB memory-map ceiling. The main actor receives only the current directory, bounded overview lists, or a progressively paged result set. Interactive search is debounced, cancellation-aware, and starts with 250 results; users can explicitly request further 250-item pages up to 5,000. This bound also prevents SwiftUI tables and macOS accessibility from constructing an unbounded element tree.
+
+Relief 0.1.0 chunked binary-property-list archives remain readable. On first open, the UI reports a one-time optimization while the archive is decoded and atomically replaced by the query store. Subsequent opens are lazy and immediate.
 
 Snapshots are historical evidence, not live filesystem truth. Cleanup therefore revalidates current file type, size, and modification date immediately before a Trash move.
 
@@ -93,7 +96,7 @@ The agent wakes at a bounded 15-minute interval. It reads atomically persisted r
 ## Concurrency and ownership
 
 - Application state is isolated to `@MainActor` in an Observation model.
-- Snapshot and rule persistence are actors.
+- Snapshot persistence and each open SQLite query store are actors.
 - Scan pause state and worker continuations are isolated to `ScanControl`.
 - Core values crossing isolation boundaries conform to `Sendable`.
 - Each long-lived UI operation has one owned `Task` and explicit cancellation.
@@ -105,7 +108,7 @@ The agent wakes at a bounded 15-minute interval. It reads atomically persisted r
 
 `~/Library/Application Support/Relief` contains:
 
-- `Snapshots/*.reliefscan`: binary property-list scan snapshots;
+- `Snapshots/*.reliefscan`: immutable SQLite scan snapshots (plus read-and-migrate compatibility for 0.1.0 archives);
 - `ScanRoots.json`: recent interactively approved scan roots and their security-scoped bookmarks;
 - `CleanupRules.json`: readable, atomically replaced rule definitions and bookmarks;
 - `CleanupHistory.json`: bounded operational audit history.

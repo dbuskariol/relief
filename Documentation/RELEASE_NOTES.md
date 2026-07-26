@@ -1,24 +1,19 @@
-# Relief 0.1.0
+# Relief 0.1.1
 
-## New
+## Improved
 
-- Native macOS 26 disk-space dashboard with mounted-volume capacity and scan shortcuts.
-- Bounded concurrent, metadata-only scans with first-class pause, resume, cancellation, and accurate active timing.
-- Hard-link-aware allocated-size accounting and same-volume boundaries.
-- Atomically saved scan snapshots for instant offline browsing.
-- Persistent security-scoped authorization for selected scan roots.
-- Full Disk Access readiness detection and a direct route to the exact macOS System Settings pane.
-- Interactive treemap, file table, type breakdown, and age breakdown.
-- Indexed path search, category filters, breadcrumbs, Finder reveal, file open, and metadata inspector.
-- Largest-file, stale-file, storage-kind, and duplicate insights.
-- Two-stage duplicate verification with quick block hashes and streamed SHA-256.
-- Reviewable multi-file cleanup with changed-file detection and recoverable Trash moves.
-- Granular cleanup automation filters, power policies, schedules, and run caps.
-- Signed `SMAppService` LaunchAgent architecture for scheduled jobs.
-- Local cleanup audit history and menu bar quick actions.
-- Sparkle update integration, privacy manifest, universal Developer ID tooling, notarization, DMG, checksums, and release provenance.
-- Instruments signposts for scan, duplicate, and cleanup performance work.
-- A repeatable release benchmark executable for worker-count regression testing.
+- Replaced retained multi-million-entry Swift indexes with immutable, disk-backed SQLite query stores.
+- Reduced startup-volume traversal from the 418.9-second benchmark to 184.8 seconds on the development Mac.
+- Reduced saved-scan construction to 18.47 seconds for 6,782,850 entries while producing a smaller artifact than the prior archive.
+- Made saved-scan reopening lazy: only metadata, the current folder, and bounded overview data enter memory.
+- Added automatic one-time conversion of Relief 0.1.0 saved scans.
+- Made search, file-type facets, activity facets, duplicate preparation, and cleanup-rule previews query-driven and cancellation-aware.
+- Added progressive 250-item result pages so large matches remain responsive and accessible.
+- Fixed startup-volume aggregation, nested APFS volume boundaries, synthetic aliases, directory totals, and protected-location reporting.
+- Made Treemap, List, Types, and Activity consistently navigable with shared breadcrumbs, filters, tooltips, and inspector details.
+- Added determinate scan/save progress, percentages, and estimated time remaining.
+- Preserved scan traversal and finalization state across first-class pause and resume.
+- Kept the native Reccy/Delta navigation split-view, toolbar, materials, spacing, Settings, permissions, and release design language.
 
 ## Requirements
 

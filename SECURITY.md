@@ -4,6 +4,8 @@
 
 Relief processes file metadata and, only for explicit duplicate analysis, local file contents. It does not upload file names, paths, metadata, hashes, file contents, scan snapshots, cleanup rules, history, diagnostics, or preferences.
 
+Completed scan metadata is stored in an embedded, query-only SQLite snapshot under the user's Application Support directory. Relief builds each database in a temporary file and atomically publishes it after completion; no database server, socket, remote connection, or shared service is involved. Saved snapshots are historical input only and never authorize a cleanup mutation without live filesystem revalidation.
+
 The only intended network path is the signed Sparkle update feed.
 
 ## Filesystem access
