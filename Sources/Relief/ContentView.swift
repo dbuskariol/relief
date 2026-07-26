@@ -8,19 +8,17 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView {
             ReliefSidebar()
-                .navigationSplitViewColumnWidth(min: 210, ideal: 232, max: 270)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 218, max: 260)
         } detail: {
             detail
                 .frame(
                     minWidth: 0,
                     maxWidth: .infinity,
                     minHeight: 0,
-                    maxHeight: .infinity,
-                    alignment: .topLeading
+                    maxHeight: .infinity
                 )
         }
         .navigationSplitViewStyle(.balanced)
-        .background(ReliefTheme.background)
         .alert("Relief", isPresented: errorAlertBinding) {
             Button("OK") {
                 model.errorMessage = nil

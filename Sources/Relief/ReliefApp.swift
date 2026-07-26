@@ -11,9 +11,9 @@ struct ReliefApp: App {
             ContentView()
                 .environment(model)
                 .environment(softwareUpdates)
-                .frame(minWidth: 1_040, minHeight: 680)
+                .frame(minWidth: 940, minHeight: 680)
         }
-        .defaultSize(width: 1_240, height: 820)
+        .defaultSize(width: 1_080, height: 760)
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -76,7 +76,7 @@ struct ReliefApp: App {
             SettingsView()
                 .environment(model)
                 .environment(softwareUpdates)
-                .frame(width: 720, height: 590)
+                .frame(width: 720, height: 620)
         }
     }
 }

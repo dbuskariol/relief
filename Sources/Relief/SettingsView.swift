@@ -56,7 +56,6 @@ struct SettingsView: View {
                     categoryContent
                 }
                 .padding(28)
-                .frame(maxWidth: 1_040)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }
