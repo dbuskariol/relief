@@ -18,18 +18,10 @@ struct ExploreView: View {
 
             if model.isLoadingSnapshot {
                 VStack(spacing: 14) {
-                    ProgressView(
-                        value: model.snapshotLoadProgress?.fractionCompleted ?? 0
-                    )
-                    .progressViewStyle(.linear)
-                    .frame(maxWidth: 360)
-                    Text(snapshotLoadingTitle)
+                    ProgressView()
+                        .controlSize(.large)
+                    Text("Opening saved scan…")
                         .font(.headline)
-                    if let remaining = model.snapshotLoadProgress?.estimatedTimeRemaining {
-                        Text("About \(Int(max(remaining, 1).rounded(.up))) seconds remaining")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityElement(children: .combine)
@@ -78,13 +70,6 @@ struct ExploreView: View {
             return "\(metadata.fileCount.formatted()) files · \(ByteCountFormatter.relief.string(fromByteCount: metadata.totalSize))"
         }
         return "Open a saved scan or start a new one."
-    }
-
-    private var snapshotLoadingTitle: String {
-        guard let progress = model.snapshotLoadProgress else {
-            return "\(model.snapshotLoadStage)…"
-        }
-        return "\(model.snapshotLoadStage) · \(Int((progress.fractionCompleted * 100).rounded()))%"
     }
 
     private var exploreToolbar: some View {

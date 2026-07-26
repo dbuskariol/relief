@@ -83,8 +83,7 @@ if [[ -d "$INSTALL_PATH" ]]; then
 
   CURRENT_REQUIREMENT="$(/usr/bin/codesign -d -r- "$INSTALL_PATH" 2>&1 | /usr/bin/sed -n 's/^designated => //p')"
   NEW_REQUIREMENT="$(/usr/bin/codesign -d -r- "$BUILT_APP" 2>&1 | /usr/bin/sed -n 's/^designated => //p')"
-  if [[ -n "$CURRENT_REQUIREMENT" && "$CURRENT_REQUIREMENT" != "$NEW_REQUIREMENT" \
-    && "${RELIEF_ALLOW_IDENTITY_MIGRATION:-0}" != "1" ]]; then
+  if [[ -n "$CURRENT_REQUIREMENT" && "$CURRENT_REQUIREMENT" != "$NEW_REQUIREMENT" ]]; then
     relief_fail 'the installed app has a different designated requirement; refusing an identity change that would invalidate privacy grants'
   fi
 fi

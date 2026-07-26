@@ -3,7 +3,6 @@ import SQLite3
 
 public actor DiskSnapshotIndex {
     private struct Header: Codable {
-        var version: Int
         var id: UUID
         var rootPath: String
         var volumeName: String?
@@ -16,7 +15,6 @@ public actor DiskSnapshotIndex {
         var overview: ScanOverview
 
         init(snapshot: ScanSnapshot, overview: ScanOverview) {
-            version = 1
             id = snapshot.id
             rootPath = snapshot.rootPath
             volumeName = snapshot.volumeName
@@ -46,7 +44,7 @@ public actor DiskSnapshotIndex {
         }
     }
 
-    private static let schemaVersion = 1
+    private static let schemaVersion = 2
     private static let sqliteTransient = unsafeBitCast(
         -1,
         to: sqlite3_destructor_type.self
@@ -88,53 +86,6 @@ public actor DiskSnapshotIndex {
         )
         try statement.bindInt64(parentID, at: 1)
         return try Self.readEntries(from: statement)
-    }
-
-    public func materializedSnapshot(
-        progress: (@Sendable (SnapshotLoadProgress) async -> Void)? = nil
-    ) async throws -> ScanSnapshot {
-        let metadata = try metadata()
-        let statement = try reader().prepare(
-            """
-            SELECT entry_id, path, name, flags, logical_size, allocated_size,
-                   descendant_count, modified_at, created_at, category
-            FROM entries
-            ORDER BY row_id
-            """
-        )
-        var entries: [FileEntry] = []
-        entries.reserveCapacity(metadata.entryCount)
-        let clock = ContinuousClock()
-        let startedAt = clock.now
-        var lastProgressAt = startedAt
-        while try statement.stepRow() {
-            entries.append(try Self.readEntry(from: statement))
-            let now = clock.now
-            if now - lastProgressAt >= .milliseconds(100)
-                || entries.count == metadata.entryCount {
-                lastProgressAt = now
-                await progress?(
-                    SnapshotLoadProgress(
-                        loadedEntries: entries.count,
-                        totalEntries: metadata.entryCount,
-                        elapsed: Self.seconds(startedAt.duration(to: now))
-                    )
-                )
-            }
-        }
-        guard entries.count == metadata.entryCount else {
-            throw ReliefError.invalidSnapshot
-        }
-        return ScanSnapshot(
-            id: metadata.id,
-            rootPath: metadata.rootPath,
-            volumeName: metadata.volumeName,
-            startedAt: metadata.startedAt,
-            finishedAt: metadata.finishedAt,
-            options: metadata.options,
-            entries: entries,
-            issues: metadata.issues
-        )
     }
 
     public func search(
@@ -305,10 +256,10 @@ public actor DiskSnapshotIndex {
             """
         )
         try statement.bindText(scopePath, at: 1)
-        let fallback = now.timeIntervalSinceReferenceDate
+        let referenceTime = now.timeIntervalSinceReferenceDate
         for (offset, threshold) in [week, month, sixMonths, year].enumerated() {
             let start = Int32(2 + offset * 2)
-            try statement.bindDouble(fallback, at: start)
+            try statement.bindDouble(referenceTime, at: start)
             try statement.bindDouble(threshold, at: start + 1)
         }
         if let category,
@@ -477,7 +428,7 @@ public actor DiskSnapshotIndex {
             throw ReliefError.invalidSnapshot
         }
         let value = try PropertyListDecoder().decode(Header.self, from: payload)
-        guard value.version == Self.schemaVersion, value.entryCount > 0 else {
+        guard value.entryCount > 0 else {
             throw ReliefError.invalidSnapshot
         }
         cachedHeader = value

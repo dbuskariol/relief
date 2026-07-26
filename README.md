@@ -9,7 +9,7 @@ Relief is local-first. File names, paths, metadata, hashes, scans, cleanup rules
 | Area | Capability |
 | --- | --- |
 | Scan | Bounded concurrent metadata scans, first-class pause/resume/cancel, same-volume boundaries, package/hidden-file controls, inaccessible-path reporting, hard-link-aware allocated sizes, and live progress |
-| Saved scans | Immutable, atomically published SQLite snapshots with instant lazy navigation and one-time migration from Relief 0.1.0 |
+| Saved scans | Immutable, atomically published SQLite snapshots with instant lazy navigation |
 | Access | Full Disk Access readiness, a direct System Settings route, and persistent security-scoped authorization for user-selected scan roots |
 | Explore | Interactive treemap drill-down, sortable file table, type breakdown, age breakdown, breadcrumbs, search, filters, Finder reveal, and an inspector |
 | Insights | Largest files, stale large files, storage by kind, and opt-in byte-identical duplicate analysis |
@@ -24,7 +24,7 @@ Relief is local-first. File names, paths, metadata, hashes, scans, cleanup rules
 
 Ordinary scanning never reads file contents. Relief keeps a bounded pool of at most eight directory workers, asks the filesystem for prefetched resource values in shallow batches, caches extension-to-type classification per directory, and folds metadata bottom-up in linear time. The bound prevents task explosion and excessive disk seeking while still saturating the measured APFS throughput knee. Progress is published at no more than 10 Hz. Stable native file resource identifiers prevent hard links from counting allocated bytes more than once.
 
-Completed scans are streamed into an embedded, immutable SQLite query store in a temporary file and atomically published only after the rows, metadata, bounded overview, and covering navigation indexes are durable. Saved scans never recreate the multi-million-entry Swift object graph: the app retains only the current directory, at most 250 initial filtered results, and bounded overview lists. Search is debounced, cancellable, and progressively paged up to a 5,000-result safety ceiling. Existing 0.1.0 archives are converted once on first open.
+Completed scans are streamed into an embedded, immutable SQLite query store in a temporary file and atomically published only after the rows, metadata, bounded overview, and covering navigation indexes are durable. SQLite is the only saved-scan format. Saved scans never recreate the multi-million-entry Swift object graph: the app retains only the current directory, at most 250 initial filtered results, and bounded overview lists. Search is debounced, cancellable, and progressively paged up to a 5,000-result safety ceiling.
 
 Pause is a cooperative engine state, not a restart. It preserves the traversal queue, completed metadata, and suspended workers. Resume continues the same scan; cancellation releases every paused worker and is also checked during aggregation and persistence handoff. Paused time is excluded from the active elapsed metric.
 
@@ -37,7 +37,7 @@ On an 8-core Apple M2 MacBook Air, the current release benchmark measured:
 | Same startup-volume SQLite snapshot build | 6,782,850 | 18.47 s |
 | Saved query-store size | 6,782,850 | 1.811 GB |
 
-The startup-volume traversal is 56% faster than the prior 418.9-second benchmark on the same Mac. The 1.811 GB query store is slightly smaller than the former 1.828 GB streamed archive while replacing its separate load and Explore-index phases. Run the repeatable harness with `swift run -c release ReliefScanBenchmark <folder> [workers]`, `--snapshot`, or `--disk-index`. Results depend on filesystem cache state, storage, directory shape, and competing I/O, so these are engineering regression signals rather than universal speed claims.
+The startup-volume traversal is 56% faster than the prior 418.9-second benchmark on the same Mac. Building the 1.811 GB query store takes 18.47 seconds for 6,782,850 entries. Run the repeatable harness with `swift run -c release ReliefScanBenchmark <folder> [workers]` or `--disk-index`. Results depend on filesystem cache state, storage, directory shape, and competing I/O, so these are engineering regression signals rather than universal speed claims.
 
 Expensive work is explicit:
 

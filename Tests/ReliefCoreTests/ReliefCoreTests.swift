@@ -296,59 +296,32 @@ struct ScanControlTests {
 
 @Suite("Snapshot persistence")
 struct SnapshotStoreTests {
-    @Test("SQLite snapshots round-trip and summarize")
-    func roundTrip() async throws {
+    @Test("SQLite snapshots publish and summarize")
+    func publishAndSummarize() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = SnapshotStore(directory: directory)
         let snapshot = ScanSnapshot.demo()
 
         let saved = try await store.save(snapshot)
-        let loaded = try await store.load(id: snapshot.id)
+        let index = try await store.index(id: snapshot.id)
+        let metadata = try await index.metadata()
         let summaries = try await store.summaries()
 
-        #expect(loaded == snapshot)
+        #expect(metadata.id == snapshot.id)
+        #expect(metadata.entryCount == snapshot.entries.count)
+        #expect(try await index.children(of: snapshot.rootPath).count == 5)
         #expect(saved.totalSize == snapshot.totalSize)
         #expect(saved.storageBytes > 0)
         #expect(summaries.map(\.id) == [snapshot.id])
-
-        try FileManager.default.removeItem(
-            at: directory
-                .appendingPathComponent(snapshot.id.uuidString)
-                .appendingPathExtension("reliefsummary")
-        )
-        let rebuiltSummaries = try await store.summaries()
-        #expect(rebuiltSummaries.first?.availability == .ready)
-        #expect(rebuiltSummaries.first?.totalSize == snapshot.totalSize)
+        #expect(summaries.first?.totalSize == snapshot.totalSize)
 
         try await store.delete(id: snapshot.id)
         #expect(try await store.summaries().isEmpty)
     }
 
-    @Test("Oversized legacy snapshots never decode during summary listing")
-    func oversizedLegacySnapshotRequiresRescan() async throws {
-        let directory = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = SnapshotStore(directory: directory, legacyMigrationByteLimit: 1)
-        let snapshot = ScanSnapshot.demo()
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        try encoder.encode(snapshot).write(
-            to: directory
-                .appendingPathComponent(snapshot.id.uuidString)
-                .appendingPathExtension("reliefscan")
-        )
-
-        let summaries = try await store.summaries()
-        #expect(summaries.count == 1)
-        #expect(summaries[0].availability == .requiresRescan)
-        await #expect(throws: ReliefError.self) {
-            try await store.load(id: snapshot.id)
-        }
-    }
-
-    @Test("Large SQLite snapshots report bounded save and load progress")
-    func multiChunkSnapshot() async throws {
+    @Test("Large SQLite snapshots report bounded save progress")
+    func largeSnapshot() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = SnapshotStore(directory: directory)
@@ -383,12 +356,10 @@ struct SnapshotStoreTests {
         _ = try await store.save(snapshot) { progress in
             await saveProgress.append(progress)
         }
-        let loadProgress = ProgressCapture<SnapshotLoadProgress>()
-        #expect(try await store.load(id: snapshot.id) { progress in
-            await loadProgress.append(progress)
-        } == snapshot)
+        let index = try await store.index(id: snapshot.id)
         #expect(await saveProgress.last?.fractionCompleted == 1)
-        #expect(await loadProgress.last?.fractionCompleted == 1)
+        #expect(try await index.metadata().entryCount == snapshot.entries.count)
+        #expect(try await index.children(of: root).count == files.count)
     }
 
     @Test("Disk-backed indexes answer hierarchy and analysis queries")
@@ -412,6 +383,22 @@ struct SnapshotStoreTests {
             "xcode",
             scopePath: snapshot.rootPath
         ).map(\.name) == ["Xcode.xip"])
+        #expect(try await index.search(
+            "",
+            scopePath: snapshot.rootPath,
+            category: .archive
+        ).count == 2)
+        #expect(try await index.search(
+            "",
+            scopePath: "\(snapshot.rootPath)/Downloads",
+            category: .movie
+        ).isEmpty)
+        #expect(try await index.search(
+            "",
+            scopePath: "\(snapshot.rootPath)/Movies",
+            activityPeriod: .overAYear,
+            now: now
+        ).map(\.name) == ["Archive.mov"])
         #expect(try await index.categorySummaries(
             under: snapshot.rootPath
         ).first?.category == .movie)
@@ -423,17 +410,19 @@ struct SnapshotStoreTests {
         #expect(try await index.ageBuckets(
             under: snapshot.rootPath,
             now: now
-        ) == ScanAnalyzer().ageBuckets(in: snapshot, now: now))
+        ).reduce(0) { $0 + $1.fileCount } == 5)
         #expect(try await index.ageBuckets(
             under: snapshot.rootPath,
             category: .archive,
             now: now
         ).first(where: { $0.period == .oneToSixMonths })?.size == 17_000_000_000)
         #expect(try await index.largestFiles(limit: 1).first?.name == "Archive.mov")
-        let expectedOverview = ScanOverview(
-            index: ScanIndex.make(for: snapshot, now: snapshot.finishedAt)
-        )
-        #expect(try await index.overview() == expectedOverview)
+        let overview = try await index.overview()
+        #expect(overview.categorySummaries.map(\.category) == [.movie, .archive])
+        #expect(overview.ageBuckets.reduce(0) { $0 + $1.fileCount } == 5)
+        #expect(overview.largestFiles.first?.name == "Archive.mov")
+        #expect(overview.staleLargeFiles.map(\.name) == ["Archive.mov"])
+        #expect(overview.cleanupEntries.count == 5)
         let cleanupRule = CleanupRule(
             name: "Old archives",
             roots: [FileLocation(path: "\(snapshot.rootPath)/Downloads")],
@@ -509,79 +498,6 @@ struct SystemAccessTests {
             message: "Operation not permitted [NSPOSIXErrorDomain 1]"
         ).isPermissionDenied)
         #expect(!ScanIssue(path: "/tmp/file", message: "No such file").isPermissionDenied)
-    }
-}
-
-@Suite("Scan analysis")
-struct ScanAnalyzerTests {
-    @Test("Children, search, kinds, ages, and stale files are deterministic")
-    func analysis() throws {
-        let now = Date(timeIntervalSince1970: 2_000_000_000)
-        let snapshot = ScanSnapshot.demo(now: now)
-        let analyzer = ScanAnalyzer()
-
-        #expect(analyzer.children(of: snapshot.rootPath, in: snapshot).count == 5)
-        #expect(analyzer.search("xcode", in: snapshot).map(\.name) == ["Xcode.xip"])
-        #expect(analyzer.search("", in: snapshot, category: .archive).count == 2)
-        #expect(analyzer.search(
-            "",
-            in: snapshot,
-            category: .movie,
-            limit: 2
-        ).map(\.name) == ["Archive.mov", "Launch.mp4"])
-        #expect(analyzer.search(
-            "",
-            in: snapshot,
-            category: .archive,
-            scopePath: "\(snapshot.rootPath)/Downloads"
-        ).count == 2)
-        #expect(analyzer.search(
-            "",
-            in: snapshot,
-            category: .movie,
-            scopePath: "\(snapshot.rootPath)/Downloads"
-        ).isEmpty)
-        #expect(analyzer.categorySummaries(in: snapshot).first?.category == .movie)
-        #expect(analyzer.categorySummaries(
-            in: snapshot,
-            under: "\(snapshot.rootPath)/Downloads"
-        ).map(\.category) == [.archive])
-        #expect(analyzer.ageBuckets(in: snapshot, now: now).reduce(0) { $0 + $1.fileCount } == 5)
-        #expect(analyzer.search(
-            "",
-            in: snapshot,
-            activityPeriod: .overAYear,
-            scopePath: "\(snapshot.rootPath)/Movies",
-            now: now
-        ).map(\.name) == ["Archive.mov"])
-        #expect(analyzer.staleFiles(in: snapshot, olderThanDays: 60, now: now).count == 3)
-        #expect(analyzer.largestFiles(in: snapshot, limit: 1).first?.name == "Archive.mov")
-    }
-
-    @Test("Scan index performs bounded deterministic overview work")
-    func scanIndex() {
-        let now = Date(timeIntervalSince1970: 2_000_000_000)
-        let snapshot = ScanSnapshot.demo(now: now)
-        let index = ScanIndex.make(
-            for: snapshot,
-            now: now,
-            cleanupLimit: 3,
-            largestLimit: 2,
-            staleLimit: 2
-        )
-
-        #expect(index.children(of: snapshot.rootPath, in: snapshot).count == 5)
-        #expect(index.cleanupEntries.count == 3)
-        #expect(index.largestFiles.map(\.name) == ["Archive.mov", "Launch.mp4"])
-        #expect(index.staleLargeFiles == ScanAnalyzer().staleFiles(
-            in: snapshot,
-            olderThanDays: 180,
-            minimumSize: 100_000_000,
-            now: now,
-            limit: 2
-        ))
-        #expect(index.categorySummaries.first?.category == .movie)
-        #expect(index.ageBuckets == ScanAnalyzer().ageBuckets(in: snapshot, now: now))
     }
 }
 

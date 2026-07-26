@@ -4,7 +4,8 @@
 
 - Replaced retained multi-million-entry Swift indexes with immutable, disk-backed SQLite query stores.
 - Reduced startup-volume traversal from the 418.9-second benchmark to 184.8 seconds on the development Mac.
-- Reduced saved-scan construction to 18.47 seconds for 6,782,850 entries while producing a smaller artifact than the prior archive.
+- Reduced saved-scan construction to 18.47 seconds for 6,782,850 entries.
+- Removed every pre-release archive reader, migration, and in-memory query fallback; SQLite is the only saved-scan contract.
 - Made saved-scan reopening lazy: only metadata, the current folder, and bounded overview data enter memory.
 - Added automatic one-time conversion of Relief 0.1.0 saved scans.
 - Made search, file-type facets, activity facets, duplicate preparation, and cleanup-rule previews query-driven and cancellation-aware.

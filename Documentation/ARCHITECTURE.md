@@ -54,7 +54,9 @@ The schema deliberately uses a small index set:
 
 The read actor opens SQLite query-only with a 32 MiB page cache and a bounded 256 MiB memory-map ceiling. The main actor receives only the current directory, bounded overview lists, or a progressively paged result set. Interactive search is debounced, cancellation-aware, and starts with 250 results; users can explicitly request further 250-item pages up to 5,000. This bound also prevents SwiftUI tables and macOS accessibility from constructing an unbounded element tree.
 
-Relief 0.1.0 chunked binary-property-list archives remain readable. On first open, the UI reports a one-time optimization while the archive is decoded and atomically replaced by the query store. Subsequent opens are lazy and immediate.
+SQLite schema 2 is the sole saved-scan format. Relief does not carry
+pre-release archive readers, migrations, alternate analysis indexes, or
+full-snapshot loading paths. An unsupported schema fails closed.
 
 Snapshots are historical evidence, not live filesystem truth. Cleanup therefore revalidates current file type, size, and modification date immediately before a Trash move.
 
@@ -108,7 +110,7 @@ The agent wakes at a bounded 15-minute interval. It reads atomically persisted r
 
 `~/Library/Application Support/Relief` contains:
 
-- `Snapshots/*.reliefscan`: immutable SQLite scan snapshots (plus read-and-migrate compatibility for 0.1.0 archives);
+- `Snapshots/*.reliefscan`: immutable SQLite scan snapshots;
 - `ScanRoots.json`: recent interactively approved scan roots and their security-scoped bookmarks;
 - `CleanupRules.json`: readable, atomically replaced rule definitions and bookmarks;
 - `CleanupHistory.json`: bounded operational audit history.

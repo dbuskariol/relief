@@ -174,8 +174,8 @@ private struct SavedScanRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: summary.availability == .ready ? "square.3.layers.3d" : "exclamationmark.triangle.fill")
-                .foregroundStyle(summary.availability == .ready ? Color.cyan : Color.orange)
+            Image(systemName: "square.3.layers.3d")
+                .foregroundStyle(Color.cyan)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 3) {
                 Text(summary.displayName)
@@ -188,36 +188,22 @@ private struct SavedScanRow: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 3) {
-                Text(
-                    summary.availability == .ready
-                        ? ByteCountFormatter.relief.string(fromByteCount: summary.totalSize)
-                        : "Rescan required"
-                )
+                Text(ByteCountFormatter.relief.string(fromByteCount: summary.totalSize))
                     .font(.subheadline.weight(.medium))
                     .monospacedDigit()
-                Text(
-                    summary.availability == .ready
-                        ? summary.finishedAt.formatted(.relative(presentation: .named))
-                        : "\(ByteCountFormatter.relief.string(fromByteCount: summary.storageBytes)) saved"
-                )
+                Text(summary.finishedAt.formatted(.relative(presentation: .named)))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Button(summary.availability == .ready ? "Open" : "New Scan") {
-                if summary.availability == .ready {
-                    model.openSnapshot(id: summary.id)
-                } else {
-                    model.chooseAndScan()
-                }
+            Button("Open") {
+                model.openSnapshot(id: summary.id)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
         .padding(.vertical, 9)
         .contextMenu {
-            if summary.availability == .ready {
-                Button("Open Scan") { model.openSnapshot(id: summary.id) }
-            }
+            Button("Open Scan") { model.openSnapshot(id: summary.id) }
             Button("Delete Saved Scan", role: .destructive) { model.deleteSnapshot(id: summary.id) }
         }
     }

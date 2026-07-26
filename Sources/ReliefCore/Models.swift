@@ -6,7 +6,6 @@ public enum ReliefError: LocalizedError, Sendable {
     case unsafeCleanupPath(String)
     case changedSinceScan(String)
     case missingBookmark(String)
-    case snapshotRequiresRescan
 
     public var errorDescription: String? {
         switch self {
@@ -20,8 +19,6 @@ public enum ReliefError: LocalizedError, Sendable {
             "\(path) changed after it was scanned. Scan again before cleaning it."
         case let .missingBookmark(path):
             "Relief no longer has access to \(path). Select the folder again."
-        case .snapshotRequiresRescan:
-            "This scan was saved by an earlier Relief scanner and is too large to migrate safely. Run a fresh scan to rebuild accurate totals."
         }
     }
 }
@@ -259,28 +256,6 @@ public struct SnapshotSaveProgress: Equatable, Sendable {
     }
 }
 
-public struct SnapshotLoadProgress: Equatable, Sendable {
-    public var loadedEntries: Int
-    public var totalEntries: Int
-    public var elapsed: TimeInterval
-
-    public init(loadedEntries: Int, totalEntries: Int, elapsed: TimeInterval = 0) {
-        self.loadedEntries = loadedEntries
-        self.totalEntries = totalEntries
-        self.elapsed = elapsed
-    }
-
-    public var fractionCompleted: Double {
-        guard totalEntries > 0 else { return 1 }
-        return min(max(Double(loadedEntries) / Double(totalEntries), 0), 1)
-    }
-
-    public var estimatedTimeRemaining: TimeInterval? {
-        guard fractionCompleted > 0, fractionCompleted < 1, elapsed > 0 else { return nil }
-        return elapsed * (1 - fractionCompleted) / fractionCompleted
-    }
-}
-
 public struct ScanSnapshot: Codable, Hashable, Identifiable, Sendable {
     public var id: UUID
     public var rootPath: String
@@ -386,11 +361,6 @@ public struct ScanSnapshot: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-public enum SavedScanAvailability: String, Codable, Sendable {
-    case ready
-    case requiresRescan
-}
-
 public struct ScanMetadata: Identifiable, Hashable, Sendable {
     public var id: UUID
     public var rootPath: String
@@ -424,20 +394,6 @@ public struct ScanMetadata: Identifiable, Hashable, Sendable {
         self.summary = summary
     }
 
-    public init(snapshot: ScanSnapshot, storageBytes: Int64 = 0) {
-        self.init(
-            id: snapshot.id,
-            rootPath: snapshot.rootPath,
-            volumeName: snapshot.volumeName,
-            startedAt: snapshot.startedAt,
-            finishedAt: snapshot.finishedAt,
-            options: snapshot.options,
-            issues: snapshot.issues,
-            entryCount: snapshot.entries.count,
-            summary: snapshot.summary(storageBytes: storageBytes)
-        )
-    }
-
     public var displayName: String {
         if rootPath == "/" {
             return volumeName ?? "Startup Volume"
@@ -461,7 +417,6 @@ public struct ScanSummary: Codable, Hashable, Identifiable, Sendable {
     public var fileCount: Int
     public var issueCount: Int
     public var storageBytes: Int64
-    public var availability: SavedScanAvailability
 
     public init(
         id: UUID,
@@ -472,8 +427,7 @@ public struct ScanSummary: Codable, Hashable, Identifiable, Sendable {
         totalSize: Int64,
         fileCount: Int,
         issueCount: Int,
-        storageBytes: Int64,
-        availability: SavedScanAvailability = .ready
+        storageBytes: Int64
     ) {
         self.id = id
         self.rootPath = rootPath
@@ -484,13 +438,9 @@ public struct ScanSummary: Codable, Hashable, Identifiable, Sendable {
         self.fileCount = fileCount
         self.issueCount = issueCount
         self.storageBytes = storageBytes
-        self.availability = availability
     }
 
     public var displayName: String {
-        if availability == .requiresRescan {
-            return "Earlier Relief scan"
-        }
         if rootPath == "/" {
             return volumeName ?? "Startup Volume"
         }
@@ -583,16 +533,6 @@ public struct ScanOverview: Codable, Hashable, Sendable {
         self.largestFiles = largestFiles
         self.staleLargeFiles = staleLargeFiles
         self.cleanupEntries = cleanupEntries
-    }
-
-    public init(index: ScanIndex) {
-        self.init(
-            categorySummaries: index.categorySummaries,
-            ageBuckets: index.ageBuckets,
-            largestFiles: index.largestFiles,
-            staleLargeFiles: index.staleLargeFiles,
-            cleanupEntries: index.cleanupEntries
-        )
     }
 
     public static let empty = ScanOverview(
