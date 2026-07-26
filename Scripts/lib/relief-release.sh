@@ -37,6 +37,16 @@ relief_find_developer_id_identity() {
     | /usr/bin/awk -F\" '/Developer ID Application/ { print $2; exit }'
 }
 
+relief_generate_xcode_project() {
+  local root="$1"
+  local xcodegen="${RELIEF_XCODEGEN:-}"
+  if [[ -z "$xcodegen" ]]; then
+    xcodegen="$(command -v xcodegen || true)"
+  fi
+  [[ -x "$xcodegen" ]] || relief_fail 'XcodeGen is required but was not found on PATH'
+  "$xcodegen" generate --spec "$root/project.yml" --project "$root"
+}
+
 relief_codesign_details() {
   /usr/bin/codesign -dvvv --verbose=4 "$1" 2>&1
 }
@@ -78,6 +88,7 @@ relief_assert_release_metadata() {
 relief_assert_developer_id_signature() {
   local path="$1"
   local expected_team="${2:-}"
+  local require_hardened_runtime="${3:-0}"
   local details team
   /usr/bin/codesign --verify --strict --verbose=2 "$path" \
     || relief_fail "invalid signature: $path"
@@ -86,8 +97,10 @@ relief_assert_developer_id_signature() {
     || relief_fail "Developer ID Application did not sign $path"
   /usr/bin/grep -q '^Timestamp=' <<<"$details" \
     || relief_fail "trusted timestamp missing from $path"
-  /usr/bin/grep -Eq '^CodeDirectory .*flags=.*\(runtime\)' <<<"$details" \
-    || relief_fail "Hardened Runtime missing from $path"
+  if [[ "$require_hardened_runtime" == "1" ]]; then
+    /usr/bin/grep -Eq '^CodeDirectory .*flags=.*\(runtime\)' <<<"$details" \
+      || relief_fail "Hardened Runtime missing from $path"
+  fi
   team="$(relief_signature_team "$path")"
   [[ -n "$team" && "$team" != "not set" ]] || relief_fail "team identifier missing from $path"
   if [[ -n "$expected_team" && "$team" != "$expected_team" ]]; then
@@ -98,7 +111,7 @@ relief_assert_developer_id_signature() {
 relief_assert_release_app() {
   local app="$1"
   local expected_team="${2:-}"
-  local info executable architectures key entitlements
+  local info executable architectures key entitlements version build team sparkle_code
   [[ -d "$app" ]] || relief_fail "app not found: $app"
   info="$app/Contents/Info.plist"
   /usr/bin/plutil -lint "$info" >/dev/null || relief_fail 'invalid app Info.plist'
@@ -106,6 +119,12 @@ relief_assert_release_app() {
     || relief_fail 'unexpected bundle identifier'
   [[ "$(relief_plist_value LSMinimumSystemVersion "$info")" == "$RELIEF_EXPECTED_MINIMUM_SYSTEM" ]] \
     || relief_fail 'unexpected minimum macOS version'
+  version="$(relief_plist_value CFBundleShortVersionString "$info")"
+  build="$(relief_plist_value CFBundleVersion "$info")"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]] \
+    || relief_fail "invalid app version: ${version:-missing}"
+  [[ "$build" =~ ^[1-9][0-9]*$ ]] \
+    || relief_fail "invalid app build: ${build:-missing}"
   [[ "$(relief_plist_value SUFeedURL "$info")" == "$RELIEF_EXPECTED_FEED_URL" ]] \
     || relief_fail 'unexpected Sparkle feed URL'
   [[ "$(relief_plist_value SURequireSignedFeed "$info")" == "true" ]] \
@@ -120,11 +139,29 @@ relief_assert_release_app() {
     || relief_fail 'app or scheduled runner executable is missing'
   [[ -f "$app/Contents/Resources/PrivacyInfo.xcprivacy" ]] \
     || relief_fail 'privacy manifest is missing'
+  /usr/bin/plutil -lint "$app/Contents/Resources/PrivacyInfo.xcprivacy" >/dev/null \
+    || relief_fail 'privacy manifest is invalid'
+  [[ "$(relief_plist_value NSPrivacyTracking "$app/Contents/Resources/PrivacyInfo.xcprivacy")" == "false" ]] \
+    || relief_fail 'privacy manifest unexpectedly declares tracking'
+  [[ "$(/usr/bin/plutil -extract NSPrivacyCollectedDataTypes raw -o - "$app/Contents/Resources/PrivacyInfo.xcprivacy")" == "0" ]] \
+    || relief_fail 'privacy manifest unexpectedly declares collected data'
   [[ -f "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle" ]] \
     || relief_fail 'Sparkle framework is missing'
   /usr/bin/codesign --verify --strict --deep --verbose=2 "$app" \
     || relief_fail 'nested app signature verification failed'
-  relief_assert_developer_id_signature "$app" "$expected_team"
+  relief_assert_developer_id_signature "$app" "$expected_team" 1
+  team="$(relief_signature_team "$app")"
+  relief_assert_developer_id_signature "$app/Contents/MacOS/ReliefAgent" "$team" 1
+  for sparkle_code in \
+    "$app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Installer.xpc" \
+    "$app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Downloader.xpc" \
+    "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate" \
+    "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app" \
+    "$app/Contents/Frameworks/Sparkle.framework"
+  do
+    [[ -e "$sparkle_code" ]] || relief_fail "embedded Sparkle code is missing: $sparkle_code"
+    relief_assert_developer_id_signature "$sparkle_code" "$team" 1
+  done
   architectures="$(/usr/bin/lipo -archs "$executable")"
   [[ " $architectures " == *" arm64 "* && " $architectures " == *" x86_64 "* ]] \
     || relief_fail "release is not universal: $architectures"
@@ -144,6 +181,32 @@ relief_assert_notarized_app() {
   /usr/sbin/spctl --assess --type execute --verbose=4 "$app" || relief_fail 'Gatekeeper rejected the app'
 }
 
+relief_assert_signed_disk_image() {
+  local disk_image="$1"
+  local expected_team="${2:-}"
+
+  [[ -f "$disk_image" ]] || relief_fail "disk image not found: $disk_image"
+  /usr/bin/hdiutil verify "$disk_image" >/dev/null \
+    || relief_fail 'the disk image failed its integrity check'
+  relief_assert_developer_id_signature "$disk_image" "$expected_team"
+}
+
+relief_assert_notarized_disk_image() {
+  local disk_image="$1"
+  local expected_team="${2:-}"
+
+  relief_assert_signed_disk_image "$disk_image" "$expected_team"
+  /usr/bin/xcrun stapler validate "$disk_image" >/dev/null \
+    || relief_fail 'the disk image does not contain a valid stapled notarization ticket'
+  /usr/sbin/spctl \
+    --assess \
+    --type open \
+    --context context:primary-signature \
+    --verbose=4 \
+    "$disk_image" \
+    || relief_fail 'Gatekeeper rejected the disk image'
+}
+
 relief_resolve_sparkle_tool() {
   local root="$1"
   local derived="$2"
@@ -160,6 +223,27 @@ relief_resolve_sparkle_tool() {
   fi
   [[ -x "$path" ]] || relief_fail "Sparkle tool unavailable: $tool"
   printf '%s\n' "$path"
+}
+
+relief_assert_sparkle_signing_key() {
+  local root="$1"
+  local app="$2"
+  local derived_data="$3"
+  local embedded_key actual_key generate_keys
+  embedded_key="$(relief_plist_value SUPublicEDKey "$app/Contents/Info.plist")"
+
+  if [[ -n "${RELIEF_SPARKLE_PRIVATE_KEY_FILE:-}" ]]; then
+    [[ -f "$RELIEF_SPARKLE_PRIVATE_KEY_FILE" ]] \
+      || relief_fail "Sparkle private key file is missing: $RELIEF_SPARKLE_PRIVATE_KEY_FILE"
+    actual_key="$(/usr/bin/xcrun swift "$root/Scripts/sparkle-public-key.swift" "$RELIEF_SPARKLE_PRIVATE_KEY_FILE")" \
+      || relief_fail 'unable to derive the Sparkle public key'
+  else
+    generate_keys="$(relief_resolve_sparkle_tool "$root" "$derived_data" generate_keys)"
+    actual_key="$("$generate_keys" --account "${RELIEF_SPARKLE_KEY_ACCOUNT:-relief-ed25519}" -p 2>/dev/null)" \
+      || relief_fail 'unable to read the Sparkle signing key from Keychain'
+  fi
+  [[ "$actual_key" == "$embedded_key" ]] \
+    || relief_fail 'the Sparkle signing key does not match SUPublicEDKey embedded in Relief'
 }
 
 RELIEF_NOTARY_ARGS=()
@@ -191,4 +275,3 @@ relief_submit_notarization() {
   [[ "$status" == "Accepted" && "$log_status" == "Accepted" ]] \
     || relief_fail "notarization failed; inspect $log"
 }
-

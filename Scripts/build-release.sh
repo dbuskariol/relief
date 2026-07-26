@@ -14,7 +14,7 @@ IDENTITY="${RELIEF_CODESIGN_IDENTITY:-$(relief_find_developer_id_identity)}"
 
 [[ -n "$IDENTITY" ]] || relief_fail 'no Developer ID Application identity is available'
 "$ROOT_DIR/Scripts/build-icon.sh"
-/opt/homebrew/bin/xcodegen generate --spec "$ROOT_DIR/project.yml" --project "$ROOT_DIR"
+relief_generate_xcode_project "$ROOT_DIR"
 /bin/mkdir -p "$OUTPUT_DIR"
 /bin/rm -rf "$ARCHIVE_PATH" "$EXPORT_PATH"
 
@@ -62,4 +62,3 @@ DSYM="$ARCHIVE_PATH/dSYMs/Relief.app.dSYM"
 /bin/mkdir -p "$OUTPUT_DIR/symbols"
 /usr/bin/ditto -c -k --keepParent "$DSYM" "$OUTPUT_DIR/symbols/Relief-$VERSION-$BUILD.dSYM.zip"
 relief_note "Built universal Developer ID app at $OUTPUT_APP"
-

@@ -9,7 +9,7 @@ OUTPUT_APP="$ROOT_DIR/dist/Relief.app"
 HOST_ARCH="$(/usr/bin/uname -m)"
 
 "$ROOT_DIR/Scripts/build-icon.sh"
-/opt/homebrew/bin/xcodegen generate --spec "$ROOT_DIR/project.yml" --project "$ROOT_DIR"
+relief_generate_xcode_project "$ROOT_DIR"
 
 /usr/bin/xcodebuild \
   -quiet \
@@ -32,4 +32,3 @@ BUILT_APP="$DERIVED_DATA/Build/Products/Release/Relief.app"
 /usr/bin/ditto "$BUILT_APP" "$OUTPUT_APP"
 /usr/bin/codesign --verify --strict --deep --verbose=2 "$OUTPUT_APP"
 relief_note "Built certificate-free app at $OUTPUT_APP"
-

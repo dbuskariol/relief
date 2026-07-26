@@ -35,6 +35,7 @@ The rehearsal requires a real Developer ID identity and product-specific Sparkle
 ```sh
 RELIEF_NOTARY_KEYCHAIN_PROFILE="Relief Notary" \
 RELIEF_DEVELOPMENT_TEAM="<TEAMID>" \
+RELIEF_SPARKLE_KEY_ACCOUNT="relief-ed25519" \
 RELIEF_RELEASE_TAG="v0.1.0" \
 Scripts/release.sh finalize
 ```
@@ -68,3 +69,11 @@ Generated output lives under `dist` and is never hand-edited:
 - `updates/SHA256SUMS`
 - `updates/release.json`
 
+## GitHub release automation
+
+The tag workflow is fail-closed behind the repository variable
+`RELIEF_RELEASE_AUTOMATION_ENABLED=true`. Enable it only after the protected
+`release` environment contains the Developer ID, App Store Connect, team, and
+Sparkle private-key secrets declared in `.github/workflows/release.yml`.
+Until then, tags intentionally skip publishing instead of producing a partial
+or unsigned release.

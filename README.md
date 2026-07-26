@@ -84,7 +84,7 @@ For an Apple Development-signed local installation:
 Scripts/install-development.sh
 ```
 
-The product-specific Sparkle EdDSA public key in `Packaging/Relief.app.plist` must be replaced before a Developer ID release can pass. Release validation intentionally rejects the placeholder.
+Relief uses the product-specific `relief-ed25519` Sparkle Keychain account. Release validation proves that its private signing key matches the public key embedded in `Packaging/Relief.app.plist` before it can generate or publish an update feed.
 
 ## Project map
 

@@ -39,11 +39,10 @@
     <key>SUFeedURL</key>
     <string>https://github.com/dbuskariol/relief/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key>
-    <string>REPLACE_WITH_RELIEF_SPARKLE_PUBLIC_KEY</string>
+    <string>u3ajkPoSvLFVvyEnAaqzWdSfKV28nYKxYEWrGeniT+M=</string>
     <key>SURequireSignedFeed</key>
     <true/>
     <key>SUVerifyUpdateBeforeExtraction</key>
     <true/>
 </dict>
 </plist>
-

@@ -21,14 +21,13 @@ trap '/bin/rm -rf "$STAGE"' EXIT
 /bin/rm -f "$DMG"
 /usr/bin/hdiutil create -quiet -ov -fs APFS -format UDZO -volname "Relief $VERSION" -srcfolder "$STAGE" "$DMG"
 /usr/bin/codesign --sign "$IDENTITY" --timestamp "$DMG"
-/usr/bin/hdiutil verify "$DMG" >/dev/null
+relief_assert_signed_disk_image "$DMG" "${RELIEF_DEVELOPMENT_TEAM:-}"
 if [[ "$PREPARE_ONLY" != "1" ]]; then
   SUBMISSION="$ROOT_DIR/dist/notarization/notary-submit-dmg-$VERSION-$BUILD.json"
   LOG="$ROOT_DIR/dist/notarization/notary-log-dmg-$VERSION-$BUILD.json"
   /bin/mkdir -p "$ROOT_DIR/dist/notarization"
   relief_submit_notarization "$DMG" "$SUBMISSION" "$LOG"
   /usr/bin/xcrun stapler staple "$DMG"
-  /usr/bin/xcrun stapler validate "$DMG" >/dev/null
+  relief_assert_notarized_disk_image "$DMG" "${RELIEF_DEVELOPMENT_TEAM:-}"
 fi
 relief_note "Created $DMG"
-

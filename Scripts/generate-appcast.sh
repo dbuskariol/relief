@@ -10,7 +10,11 @@ UPDATES="$ROOT_DIR/dist/updates"
 STAGE="$(/usr/bin/mktemp -d -t relief-appcast.XXXXXX)"
 trap '/bin/rm -rf "$STAGE"' EXIT
 relief_assert_release_app "$APP" "${RELIEF_DEVELOPMENT_TEAM:-}"
+if [[ "${RELIEF_ALLOW_UNNOTARIZED_PACKAGE:-0}" != "1" ]]; then
+  relief_assert_notarized_app "$APP"
+fi
 TOOL="$(relief_resolve_sparkle_tool "$ROOT_DIR" "$DERIVED" generate_appcast)"
+relief_assert_sparkle_signing_key "$ROOT_DIR" "$APP" "$DERIVED"
 for artifact in "$UPDATES"/Relief-*.zip "$UPDATES"/Relief-*.md "$UPDATES"/*.delta; do
   [[ -f "$artifact" ]] && /bin/cp "$artifact" "$STAGE/"
 done
@@ -33,4 +37,3 @@ PREFIX="https://github.com/$RELIEF_EXPECTED_GITHUB_REPOSITORY/releases/latest/do
 [[ -f "$STAGE/appcast.xml" ]] || relief_fail 'Sparkle did not generate an appcast'
 /bin/cp "$STAGE/appcast.xml" "$UPDATES/appcast.xml"
 relief_note "Generated signed appcast at $UPDATES/appcast.xml"
-
