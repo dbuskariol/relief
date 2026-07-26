@@ -17,7 +17,7 @@
 - Made saved-scan reopening lazy: only metadata, the current folder, and bounded overview data enter memory.
 - Made search, file-type facets, activity facets, duplicate preparation, and cleanup-rule previews query-driven and cancellation-aware.
 - Added progressive 250-item result pages so large matches remain responsive and accessible.
-- Added progressive 250-item cleanup-table disclosure so scans with thousands of candidates do not construct every native row at once.
+- Added progressive 100-item cleanup-table disclosure and constant-time suggestion lookup so scans with thousands of candidates do not construct or repeatedly analyze every native row at once.
 - Fixed startup-volume aggregation, nested APFS volume boundaries, synthetic aliases, directory totals, and protected-location reporting.
 - Made Treemap, List, Types, and Activity consistently navigable with shared breadcrumbs, filters, tooltips, and inspector details.
 - Added determinate scan/save progress, percentages, and estimated time remaining.

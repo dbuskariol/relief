@@ -65,7 +65,7 @@ Duplicate analysis is deliberately separate from scanning. Relief groups regular
 
 Cleanup is a review workflow. Selected files are revalidated against the live filesystem immediately before Relief moves them to macOS Trash. Relief never empties Trash and never directly unlinks a cleanup candidate.
 
-Cleanup candidates are disclosed in 250-item pages. This bounds native table construction for very large scans while preserving the complete query-backed candidate set and explicit selection workflow.
+Cleanup candidates are disclosed in 100-item pages, and suggested status is indexed once per presentation update. This bounds native table construction for very large scans while preserving the complete query-backed candidate set and explicit selection workflow.
 
 Before a move, Relief verifies that the item:
 

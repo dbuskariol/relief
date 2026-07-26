@@ -3,10 +3,12 @@ import SwiftUI
 
 struct CleanupView: View {
     @Environment(ReliefAppModel.self) private var model
-    @State private var visibleLimit = 250
+    @State private var visibleLimit = CleanupPresentation.pageSize
 
     var body: some View {
         @Bindable var model = model
+        let entries = cleanupEntries
+        let suggestedEntryIDs = Set(entries.lazy.filter(isSuggested).map(\.id))
         VStack(spacing: 0) {
             WorkspaceHeader(
                 title: "Cleanup",
@@ -53,9 +55,9 @@ struct CleanupView: View {
                         .foregroundStyle(.secondary)
                         Spacer()
                         Button("Select suggested") {
-                            model.cleanupSelection = Set(suggestedEntries.map(\.id))
+                            model.cleanupSelection = suggestedEntryIDs
                         }
-                        .disabled(suggestedEntries.isEmpty)
+                        .disabled(suggestedEntryIDs.isEmpty)
                         Button("Clear") {
                             model.cleanupSelection.removeAll()
                         }
@@ -95,7 +97,9 @@ struct CleanupView: View {
                                 .width(min: 280, ideal: 520)
                                 TableColumn("Reason") { entry in
                                     Text(reason(for: entry))
-                                        .foregroundStyle(reasonColor(for: entry))
+                                        .foregroundStyle(
+                                            suggestedEntryIDs.contains(entry.id) ? .orange : .secondary
+                                        )
                                 }
                                 .width(min: 130, ideal: 180)
                                 TableColumn("Modified") { entry in
@@ -120,12 +124,14 @@ struct CleanupView: View {
                                     Spacer()
                                     Button("Show More") {
                                         visibleLimit = min(
-                                            visibleLimit + 250,
+                                            visibleLimit + CleanupPresentation.pageSize,
                                             cleanupEntries.count
                                         )
                                     }
                                     .buttonStyle(.borderless)
-                                    .reliefTooltip("Show the next 250 cleanup candidates.")
+                                    .reliefTooltip(
+                                        "Show the next \(CleanupPresentation.pageSize) cleanup candidates."
+                                    )
                                 }
                                 .padding(.horizontal, 14)
                                 .frame(height: 38)
@@ -140,7 +146,7 @@ struct CleanupView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .navigationTitle("Cleanup")
         .onChange(of: model.currentScanMetadata?.id) {
-            visibleLimit = 250
+            visibleLimit = CleanupPresentation.pageSize
         }
     }
 
@@ -152,13 +158,13 @@ struct CleanupView: View {
         Array(cleanupEntries.prefix(visibleLimit))
     }
 
-    private var suggestedEntries: [FileEntry] {
-        cleanupEntries.filter { entry in
-            let old = entry.modifiedAt.map { Date().timeIntervalSince($0) > 180 * 86_400 } ?? false
-            let disposableDeveloperPath = entry.path.contains("/DerivedData/") || entry.path.contains("/node_modules/")
-            let oldDownload = entry.path.contains("/Downloads/") && (entry.modifiedAt.map { Date().timeIntervalSince($0) > 30 * 86_400 } ?? false)
-            return old || disposableDeveloperPath || oldDownload
-        }
+    private func isSuggested(_ entry: FileEntry) -> Bool {
+        let old = entry.modifiedAt.map { Date().timeIntervalSince($0) > 180 * 86_400 } ?? false
+        let disposableDeveloperPath = entry.path.contains("/DerivedData/")
+            || entry.path.contains("/node_modules/")
+        let oldDownload = entry.path.contains("/Downloads/")
+            && (entry.modifiedAt.map { Date().timeIntervalSince($0) > 30 * 86_400 } ?? false)
+        return old || disposableDeveloperPath || oldDownload
     }
 
     private func reason(for entry: FileEntry) -> String {
@@ -173,8 +179,8 @@ struct CleanupView: View {
         }
         return "Large file"
     }
+}
 
-    private func reasonColor(for entry: FileEntry) -> Color {
-        suggestedEntries.contains(where: { $0.id == entry.id }) ? .orange : .secondary
-    }
+private enum CleanupPresentation {
+    static let pageSize = 100
 }
