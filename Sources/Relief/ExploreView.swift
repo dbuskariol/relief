@@ -37,14 +37,8 @@ struct ExploreView: View {
                 VStack(spacing: 0) {
                     exploreToolbar
                     Divider()
-                    HSplitView {
-                        exploreContent
-                            .frame(minWidth: 500)
-                        if let entry = model.selectedEntry {
-                            EntryInspector(entry: entry)
-                                .frame(minWidth: 245, idealWidth: 280, maxWidth: 340)
-                        }
-                    }
+                    exploreContent
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
@@ -59,9 +53,20 @@ struct ExploreView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 350)
+                .frame(minWidth: 240, idealWidth: 350, maxWidth: 350)
                 .reliefTooltip("Choose how files in the current folder are visualized.")
             }
+        }
+        .inspector(isPresented: $model.isInspectorPresented) {
+            Group {
+                if let entry = model.informationEntry {
+                    EntryInspector(entry: entry)
+                } else {
+                    ProgressView("Loading Info…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
         }
     }
 
@@ -73,8 +78,28 @@ struct ExploreView: View {
     }
 
     private var exploreToolbar: some View {
-        @Bindable var model = model
-        return HStack(spacing: 10) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                navigationControls
+                filterControls(includesSearchStatus: true)
+            }
+            VStack(spacing: 8) {
+                navigationControls
+                HStack(spacing: 10) {
+                    Spacer(minLength: 0)
+                    filterControls(includesSearchStatus: false)
+                }
+                searchStatus
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var navigationControls: some View {
+        HStack(spacing: 10) {
             Button {
                 model.navigateUp()
             } label: {
@@ -84,8 +109,15 @@ struct ExploreView: View {
             .reliefAccessibleControl("Up One Folder", help: "Show the parent folder in every Explore view.")
 
             BreadcrumbView()
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
+    @ViewBuilder
+    private func filterControls(includesSearchStatus: Bool) -> some View {
+        @Bindable var model = model
+        HStack(spacing: 10) {
             if let period = model.activityFilter {
                 Button {
                     model.activityFilter = nil
@@ -96,24 +128,44 @@ struct ExploreView: View {
                 .reliefTooltip("Clear the \(period.title.lowercased()) activity filter.")
             }
 
+            Button {
+                model.isInspectorPresented.toggle()
+            } label: {
+                Image(systemName: model.isInspectorPresented ? "info.circle.fill" : "info.circle")
+            }
+            .disabled(model.informationEntry == nil)
+            .reliefAccessibleControl(
+                model.isInspectorPresented ? "Hide Info" : "Show Info",
+                help: "Show details for the selected item or current folder."
+            )
+
             Picker("Type", selection: $model.categoryFilter) {
                 Text("All Types").tag(FileCategory?.none)
                 ForEach(FileCategory.allCases.filter { $0 != .folder }) { category in
                     Text(category.displayName).tag(Optional(category))
                 }
             }
-            .frame(width: 135)
+            .frame(minWidth: 105, idealWidth: 135, maxWidth: 135)
             .reliefTooltip("Filter this folder and its descendants by file type.")
 
             TextField("Search this folder", text: $model.searchText)
                 .textFieldStyle(.roundedBorder)
-                .frame(width: 220)
+                .frame(minWidth: 120, idealWidth: 220, maxWidth: 220)
                 .accessibilityLabel("Search current folder")
-            if model.isSearching {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel("Searching")
-            } else if model.searchResultsTruncated {
+            if includesSearchStatus {
+                searchStatus
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var searchStatus: some View {
+        if model.isSearching {
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityLabel("Searching")
+        } else if model.searchResultsTruncated {
+            HStack(spacing: 8) {
                 Text("Top \(model.searchResults.count.formatted()) matches")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -127,9 +179,6 @@ struct ExploreView: View {
                 }
             }
         }
-        .controlSize(.small)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 
     @ViewBuilder
@@ -139,8 +188,7 @@ struct ExploreView: View {
             TreemapView(
                 entries: model.visibleEntries,
                 selectedID: model.selectedEntryID,
-                onSelect: { model.selectedEntryID = $0.id },
-                onOpen: model.navigate
+                onActivate: model.navigate
             )
             .padding(14)
         case .list:
@@ -251,7 +299,6 @@ private struct FileListView: View {
     @State private var hoveredEntryID: UUID?
 
     var body: some View {
-        @Bindable var model = model
         if entries.isEmpty, !model.isSearching {
             ContentUnavailableView(
                 "No Matching Items",
@@ -259,7 +306,7 @@ private struct FileListView: View {
                 description: Text("Change the active filters or choose another folder.")
             )
         } else {
-            Table(entries, selection: $model.selectedEntryID) {
+            Table(entries, selection: selection) {
                 TableColumn("Name") { entry in
                     HStack(spacing: 7) {
                         EntryIcon(entry: entry)
@@ -267,25 +314,10 @@ private struct FileListView: View {
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         if entry.isDirectory {
-                            Button {
-                                model.navigate(to: entry)
-                            } label: {
-                                Image(systemName: "chevron.forward")
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .buttonStyle(.borderless)
-                            .reliefAccessibleControl(
-                                "Open \(entry.name)",
-                                help: "Show this folder in every Explore view."
-                            )
-                        }
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) {
-                        if entry.isDirectory {
-                            model.navigate(to: entry)
-                        } else {
-                            model.open(entry)
+                            Image(systemName: "chevron.forward")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
                         }
                     }
                     .onHover { isHovering in
@@ -299,6 +331,7 @@ private struct FileListView: View {
                         if entry.isDirectory {
                             Button("Open in Relief") { model.navigate(to: entry) }
                         }
+                        Button("Show Info") { model.showInformation(for: entry) }
                         Button(entry.isDirectory ? "Open in Finder" : "Open") { model.open(entry) }
                         Button("Reveal in Finder") { model.reveal(entry) }
                         if !entry.isDirectory {
@@ -335,12 +368,27 @@ private struct FileListView: View {
         }
     }
 
+    private var selection: Binding<UUID?> {
+        Binding(
+            get: { model.selectedEntryID },
+            set: { id in
+                guard let id,
+                      let entry = entries.first(where: { $0.id == id })
+                else {
+                    model.selectedEntryID = id
+                    return
+                }
+                model.navigate(to: entry)
+            }
+        )
+    }
+
     private func entryTooltip(_ entry: FileEntry) -> String {
         let size = ByteCountFormatter.relief.string(fromByteCount: entry.effectiveSize)
         if entry.isDirectory {
-            return "\(entry.name) · \(size) · \(entry.descendantFileCount.formatted()) files\nDouble-click to open in Relief."
+            return "\(entry.name) · \(size) · \(entry.descendantFileCount.formatted()) files\nClick to open in Relief."
         }
-        return "\(entry.name) · \(size)\nDouble-click to open."
+        return "\(entry.name) · \(size)\nClick to select, then choose Info for details."
     }
 }
 
@@ -527,7 +575,7 @@ private struct EntryInspector: View {
                 }
                 Spacer()
                 Button {
-                    model.selectedEntryID = nil
+                    model.isInspectorPresented = false
                 } label: {
                     Image(systemName: "xmark")
                 }
@@ -588,7 +636,6 @@ private struct EntryInspector: View {
             }
         }
         .padding(16)
-        .background(ReliefTheme.raised.opacity(0.5))
     }
 }
 

@@ -66,6 +66,21 @@ public actor DiskSnapshotIndex {
         try header().overview
     }
 
+    public func directory(at path: String) throws -> FileEntry? {
+        let statement = try reader().prepare(
+            """
+            SELECT entry_id, path, name, flags, logical_size, allocated_size,
+                   descendant_count, modified_at, created_at, category
+            FROM entries
+            WHERE path = ? AND (flags & 1) != 0
+            LIMIT 1
+            """
+        )
+        try statement.bindText(path, at: 1)
+        guard try statement.stepRow() else { return nil }
+        return try Self.readEntry(from: statement)
+    }
+
     public func children(of path: String) throws -> [FileEntry] {
         let database = try reader()
         let parent = try database.prepare(

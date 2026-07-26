@@ -245,7 +245,7 @@ struct SettingsView: View {
         VStack(spacing: 16) {
             SettingsCard(title: "Relief") {
                 SettingsValueRow(
-                    title: "Relief 0.1.0",
+                    title: "Relief \(appVersion)",
                     detail: softwareUpdates.isConfigured
                         ? "Updates are signed and verified before installation."
                         : "Update signing is not configured in this development build.",
@@ -270,6 +270,11 @@ struct SettingsView: View {
         case .notFound: "Not registered"
         @unknown default: "Unknown status"
         }
+    }
+
+    private var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            ?? "Unknown Version"
     }
 }
 

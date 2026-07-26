@@ -1,13 +1,19 @@
-# Relief 0.1.1
+# Relief 0.2.0
 
 ## Improved
 
+- Replaced the embedded Explore split view with the native macOS inspector so opening Info no longer shifts or clips the sidebar, title, toolbar, search field, or right edge.
+- Made Treemap and List folder navigation single-click; Type and Activity result tables use the same activation contract at every depth.
+- Added one consistent Info control immediately before the Type filter. It follows the selected file or current folder in Treemap, List, Types, and Activity.
+- Added an indexed current-folder lookup so inspector details do not require retaining or searching the full saved scan.
+- Added adaptive Explore toolbar ranges, a compact two-row arrangement, responsive shared headers, and a resizable automation editor for the minimum supported window size.
+- Made Settings read the shipping bundle version instead of displaying a stale hard-coded value.
+- Rewrote the README around the current Reccy/Delta documentation standard with exact feature, safety, architecture, permission, privacy, benchmark, build, and release details.
 - Replaced retained multi-million-entry Swift indexes with immutable, disk-backed SQLite query stores.
 - Reduced startup-volume traversal from the 418.9-second benchmark to 184.8 seconds on the development Mac.
 - Reduced saved-scan construction to 18.47 seconds for 6,782,850 entries.
 - Removed every pre-release archive reader, migration, and in-memory query fallback; SQLite is the only saved-scan contract.
 - Made saved-scan reopening lazy: only metadata, the current folder, and bounded overview data enter memory.
-- Added automatic one-time conversion of Relief 0.1.0 saved scans.
 - Made search, file-type facets, activity facets, duplicate preparation, and cleanup-rule previews query-driven and cancellation-aware.
 - Added progressive 250-item result pages so large matches remain responsive and accessible.
 - Fixed startup-volume aggregation, nested APFS volume boundaries, synthetic aliases, directory totals, and protected-location reporting.

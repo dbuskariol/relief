@@ -49,12 +49,16 @@ struct PageScaffold<Actions: View, Content: View>: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(title)
                             .font(.largeTitle.weight(.bold))
+                            .lineLimit(1)
                         Text(subtitle)
                             .font(.title3)
                             .foregroundStyle(.secondary)
+                            .lineLimit(2)
                     }
+                    .layoutPriority(1)
                     Spacer()
                     actions
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 content
             }
@@ -86,12 +90,16 @@ struct WorkspaceHeader<Actions: View>: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(title)
                     .font(.largeTitle.weight(.bold))
+                    .lineLimit(1)
                 Text(subtitle)
                     .font(.title3)
                     .foregroundStyle(.secondary)
+                    .lineLimit(2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
             actions
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(28)
         .frame(maxWidth: .infinity, alignment: .topLeading)

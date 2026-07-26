@@ -310,6 +310,13 @@ struct SnapshotStoreTests {
 
         #expect(metadata.id == snapshot.id)
         #expect(metadata.entryCount == snapshot.entries.count)
+        #expect(try await index.directory(at: snapshot.rootPath)?.name == "Macintosh HD")
+        #expect(try await index.directory(
+            at: "\(snapshot.rootPath)/Downloads"
+        )?.isDirectory == true)
+        #expect(try await index.directory(
+            at: "\(snapshot.rootPath)/Missing"
+        ) == nil)
         #expect(try await index.children(of: snapshot.rootPath).count == 5)
         #expect(saved.totalSize == snapshot.totalSize)
         #expect(saved.storageBytes > 0)

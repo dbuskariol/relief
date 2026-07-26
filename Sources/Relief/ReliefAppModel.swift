@@ -107,17 +107,46 @@ private struct ScopeComputedState: Sendable {
 private struct DiskPresentationState: Sendable {
     var metadata: ScanMetadata
     var overview: ScanOverview
+    var rootEntry: FileEntry
     var rootEntries: [FileEntry]
 
     static func load(from index: DiskSnapshotIndex) async throws -> DiskPresentationState {
         let metadata = try await index.metadata()
         async let overview = index.overview()
+        async let rootEntry = index.directory(at: metadata.rootPath)
         async let rootEntries = index.children(of: metadata.rootPath)
-        return try await DiskPresentationState(
-            metadata: metadata,
+        let state = try await (
             overview: overview,
+            rootEntry: rootEntry,
             rootEntries: rootEntries
         )
+        guard let rootEntry = state.rootEntry else {
+            throw ReliefError.invalidSnapshot
+        }
+        return DiskPresentationState(
+            metadata: metadata,
+            overview: state.overview,
+            rootEntry: rootEntry,
+            rootEntries: state.rootEntries
+        )
+    }
+}
+
+private struct DiskScopeState: Sendable {
+    var entry: FileEntry
+    var children: [FileEntry]
+
+    static func load(
+        from index: DiskSnapshotIndex,
+        path: String
+    ) async throws -> DiskScopeState {
+        async let entry = index.directory(at: path)
+        async let children = index.children(of: path)
+        let state = try await (entry: entry, children: children)
+        guard let entry = state.entry else {
+            throw ReliefError.invalidSnapshot
+        }
+        return DiskScopeState(entry: entry, children: state.children)
     }
 }
 
@@ -177,12 +206,14 @@ final class ReliefAppModel {
     var scopeActivityBuckets: [AgeBucket] = []
     var isAnalyzingScope = false
     var diskVisibleEntries: [FileEntry] = []
+    var diskFocusEntry: FileEntry?
     var diskCategorySummaries: [CategorySummary] = []
     var diskAgeBuckets: [AgeBucket] = []
     var diskLargestFiles: [FileEntry] = []
     var diskStaleLargeFiles: [FileEntry] = []
     var diskCleanupEntries: [FileEntry] = []
     var selectedEntryID: UUID?
+    var isInspectorPresented = false
     var cleanupSelection: Set<UUID> = []
     var duplicateGroups: [DuplicateGroup] = []
     var isFindingDuplicates = false
@@ -286,6 +317,10 @@ final class ReliefAppModel {
             ?? searchResults.first { $0.id == selectedEntryID }
             ?? diskCleanupEntriesByID[selectedEntryID]
             ?? additionalCleanupEntriesByID[selectedEntryID]
+    }
+
+    var informationEntry: FileEntry? {
+        selectedEntry ?? diskFocusEntry
     }
 
     var categorySummaries: [CategorySummary] {
@@ -558,9 +593,11 @@ final class ReliefAppModel {
     }
 
     func navigate(to entry: FileEntry) {
-        selectedEntryID = entry.id
         if entry.isDirectory {
             navigate(toPath: entry.path)
+            diskFocusEntry = entry
+        } else {
+            selectedEntryID = entry.id
         }
     }
 
@@ -576,8 +613,14 @@ final class ReliefAppModel {
         categoryFilter = nil
         activityFilter = nil
         minimumSizeFilter = 0
+        diskFocusEntry = nil
         focusPath = standardized
         selectedEntryID = nil
+    }
+
+    func showInformation(for entry: FileEntry) {
+        selectedEntryID = entry.id
+        isInspectorPresented = true
     }
 
     func navigateUp() {
@@ -842,6 +885,7 @@ final class ReliefAppModel {
         scopeAnalysisTask?.cancel()
         selectedDiskMetadata = presentation.metadata
         selectedDiskIndex = index
+        diskFocusEntry = presentation.rootEntry
         diskVisibleEntries = presentation.rootEntries
         diskCategorySummaries = presentation.overview.categorySummaries
         diskAgeBuckets = presentation.overview.ageBuckets
@@ -858,6 +902,7 @@ final class ReliefAppModel {
         searchResults = []
         searchResultsTruncated = false
         selectedEntryID = nil
+        isInspectorPresented = false
         cleanupSelection = []
         additionalCleanupEntriesByID = [:]
         duplicateGroups = []
@@ -868,6 +913,7 @@ final class ReliefAppModel {
     }
 
     private func resetDiskPresentation() {
+        diskFocusEntry = nil
         diskVisibleEntries = []
         diskCategorySummaries = []
         diskAgeBuckets = []
@@ -1003,11 +1049,15 @@ final class ReliefAppModel {
         let scopePath = focus
         navigationTask = Task { [weak self] in
             do {
-                let entries = try await index.children(of: scopePath)
+                let state = try await DiskScopeState.load(
+                    from: index,
+                    path: scopePath
+                )
                 guard let self, !Task.isCancelled, self.focus == scopePath else {
                     return
                 }
-                self.diskVisibleEntries = entries
+                self.diskFocusEntry = state.entry
+                self.diskVisibleEntries = state.children
             } catch is CancellationError {
                 return
             } catch {

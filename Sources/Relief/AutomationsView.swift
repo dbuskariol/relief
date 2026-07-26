@@ -390,7 +390,14 @@ private struct RuleEditorSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 790, height: 760)
+        .frame(
+            minWidth: 620,
+            idealWidth: 790,
+            maxWidth: 790,
+            minHeight: 520,
+            idealHeight: 720,
+            maxHeight: 760
+        )
     }
 
     @ViewBuilder
@@ -543,4 +550,3 @@ private extension String {
         return trimmed.isEmpty ? nil : trimmed
     }
 }
-

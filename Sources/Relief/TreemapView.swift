@@ -10,8 +10,7 @@ private struct TreemapCell: Identifiable {
 struct TreemapView: View {
     var entries: [FileEntry]
     var selectedID: UUID?
-    var onSelect: (FileEntry) -> Void
-    var onOpen: (FileEntry) -> Void
+    var onActivate: (FileEntry) -> Void
     @State private var hoveredID: UUID?
 
     var body: some View {
@@ -33,7 +32,7 @@ struct TreemapView: View {
                         ForEach(cells) { cell in
                             let color = ReliefTheme.color(for: cell.entry.category)
                             Button {
-                                onSelect(cell.entry)
+                                onActivate(cell.entry)
                             } label: {
                                 ZStack(alignment: .topLeading) {
                                     RoundedRectangle(cornerRadius: 5)
@@ -75,11 +74,6 @@ struct TreemapView: View {
                                     hoveredID = nil
                                 }
                             }
-                            .onTapGesture(count: 2) {
-                                if cell.entry.isDirectory {
-                                    onOpen(cell.entry)
-                                }
-                            }
                             .reliefTooltip(
                                 tooltip(for: cell.entry),
                                 isEnabled: hoveredID == cell.entry.id
@@ -89,8 +83,8 @@ struct TreemapView: View {
                             )
                             .accessibilityHint(
                                 cell.entry.isDirectory
-                                    ? "Selects this folder. Double-click to open it in Relief."
-                                    : "Selects this file and shows its details."
+                                    ? "Opens this folder in Relief."
+                                    : "Selects this file. Use Info for details."
                             )
                         }
                     }
@@ -151,7 +145,7 @@ struct TreemapView: View {
                 Text(percentage(for: entry))
                     .foregroundStyle(.secondary)
                 if entry.isDirectory {
-                    Text("Double-click to open")
+                    Text("Click to open")
                         .foregroundStyle(.secondary)
                 }
             } else {
@@ -175,7 +169,9 @@ struct TreemapView: View {
     private func tooltip(for entry: FileEntry) -> String {
         let size = ByteCountFormatter.relief.string(fromByteCount: entry.effectiveSize)
         let files = entry.isDirectory ? " · \(entry.descendantFileCount.formatted()) files" : ""
-        let action = entry.isDirectory ? "\nDouble-click to open in Relief." : "\nClick to inspect."
+        let action = entry.isDirectory
+            ? "\nClick to open in Relief."
+            : "\nClick to select, then choose Info for details."
         return "\(entry.name) · \(entry.category.displayName)\n\(size) · \(percentage(for: entry)) of this folder\(files)\(action)"
     }
 
