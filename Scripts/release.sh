@@ -25,5 +25,6 @@ if [[ "$MODE" == "prepare" ]]; then
   exit 0
 fi
 "$ROOT_DIR/Scripts/notarize-release.sh"
+"$ROOT_DIR/Scripts/generate-appcast.sh"
 "$ROOT_DIR/Scripts/create-release-manifest.sh"
 relief_note 'Release candidate is signed, notarized, stapled, update-signed, and ready to publish'

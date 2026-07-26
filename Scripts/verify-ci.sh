@@ -8,6 +8,14 @@ for script in Scripts/*.sh Scripts/lib/*.sh; do
   /bin/bash -n "$script"
 done
 
+# A notarization staple changes the app bundle. The final ZIP and its signed
+# appcast must therefore be produced in this order or Sparkle will reject it.
+FINAL_NOTARY_LINE="$(/usr/bin/grep -nFx '"$ROOT_DIR/Scripts/notarize-release.sh"' Scripts/release.sh | /usr/bin/cut -d: -f1)"
+FINAL_APPCAST_LINE="$(/usr/bin/grep -nFx '"$ROOT_DIR/Scripts/generate-appcast.sh"' Scripts/release.sh | /usr/bin/cut -d: -f1)"
+FINAL_MANIFEST_LINE="$(/usr/bin/grep -nFx '"$ROOT_DIR/Scripts/create-release-manifest.sh"' Scripts/release.sh | /usr/bin/cut -d: -f1)"
+[[ -n "$FINAL_NOTARY_LINE" && -n "$FINAL_APPCAST_LINE" && -n "$FINAL_MANIFEST_LINE" ]]
+(( FINAL_NOTARY_LINE < FINAL_APPCAST_LINE && FINAL_APPCAST_LINE < FINAL_MANIFEST_LINE ))
+
 /usr/bin/plutil -lint Packaging/*.plist Packaging/*.entitlements Resources/PrivacyInfo.xcprivacy
 /usr/bin/swift test
 /usr/bin/git diff --check
@@ -21,4 +29,3 @@ INFO="$ROOT_DIR/dist/Relief.app/Contents/Info.plist"
 [[ -x "$ROOT_DIR/dist/Relief.app/Contents/MacOS/ReliefAgent" ]]
 [[ -f "$ROOT_DIR/dist/Relief.app/Contents/Resources/PrivacyInfo.xcprivacy" ]]
 printf 'Relief CI verification passed.\n'
-
