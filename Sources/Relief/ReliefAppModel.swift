@@ -143,6 +143,7 @@ final class ReliefAppModel {
     var scanLifecycle: ScanLifecycleState = .idle
     var fullDiskAccessStatus = FullDiskAccessProbe().check()
     var isLoadingSnapshot = false
+    var snapshotLoadProgress: SnapshotLoadProgress?
     var focusPath: String? {
         didSet {
             guard oldValue != focusPath else { return }
@@ -350,6 +351,12 @@ final class ReliefAppModel {
         )
         errorMessage = nil
         let scanner = FileScanner()
+        let standardizedRootPath = url.standardizedFileURL.path
+        let priorAllocatedSize = summaries.first {
+            $0.availability == .ready
+                && $0.rootPath == standardizedRootPath
+                && $0.totalSize > 0
+        }?.totalSize
         scanTask = Task { [weak self] in
             guard let self else { return }
             let scanURL: URL
@@ -389,7 +396,8 @@ final class ReliefAppModel {
                         includeHidden: includesHidden,
                         scanPackageContents: scansPackages
                     ),
-                    control: control
+                    control: control,
+                    estimatedTotalAllocatedSize: priorAllocatedSize
                 ) { progress in
                     await MainActor.run {
                         if self.activeScanID == scanID {
@@ -400,10 +408,24 @@ final class ReliefAppModel {
                 guard !Task.isCancelled, self.activeScanID == scanID else { return }
                 self.scanProgress?.phase = .saving
                 self.scanProgress?.currentPath = "Writing the saved scan"
-                _ = try await self.snapshotStore.save(snapshot)
+                self.scanProgress?.fractionCompleted = 0
+                self.scanProgress?.estimatedTimeRemaining = nil
+                let elapsedBeforeSave = self.scanProgress?.elapsed ?? snapshot.duration
+                _ = try await self.snapshotStore.save(snapshot) { saveProgress in
+                    await MainActor.run {
+                        guard self.activeScanID == scanID else { return }
+                        self.scanProgress?.phase = .saving
+                        self.scanProgress?.currentPath = "Writing the saved scan"
+                        self.scanProgress?.fractionCompleted = saveProgress.fractionCompleted
+                        self.scanProgress?.estimatedTimeRemaining = saveProgress.estimatedTimeRemaining
+                        self.scanProgress?.elapsed = elapsedBeforeSave + saveProgress.elapsed
+                    }
+                }
                 try Task.checkCancellation()
                 self.scanProgress?.phase = .indexing
                 self.scanProgress?.currentPath = "Preparing Explore views"
+                self.scanProgress?.fractionCompleted = nil
+                self.scanProgress?.estimatedTimeRemaining = nil
                 let computed = await Task.detached(priority: .userInitiated) {
                     SnapshotComputedState.make(for: snapshot)
                 }.value
@@ -479,19 +501,27 @@ final class ReliefAppModel {
     func openSnapshot(id: UUID, section: AppSection = .explore) {
         loadTask?.cancel()
         isLoadingSnapshot = true
+        snapshotLoadProgress = nil
         loadTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let snapshot = try await self.snapshotStore.load(id: id)
+                let snapshot = try await self.snapshotStore.load(id: id) { progress in
+                    await MainActor.run {
+                        guard self.isLoadingSnapshot else { return }
+                        self.snapshotLoadProgress = progress
+                    }
+                }
                 guard !Task.isCancelled else { return }
                 let computed = await Task.detached(priority: .userInitiated) {
                     SnapshotComputedState.make(for: snapshot)
                 }.value
                 self.apply(snapshot: snapshot, computed: computed)
                 self.isLoadingSnapshot = false
+                self.snapshotLoadProgress = nil
                 self.selectedSection = section
             } catch {
                 self.isLoadingSnapshot = false
+                self.snapshotLoadProgress = nil
                 self.errorMessage = error.localizedDescription
             }
         }

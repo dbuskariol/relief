@@ -213,6 +213,8 @@ public struct ScanProgress: Equatable, Sendable {
     public var totalLogicalSize: Int64
     public var totalAllocatedSize: Int64
     public var elapsed: TimeInterval
+    public var fractionCompleted: Double?
+    public var estimatedTimeRemaining: TimeInterval?
 
     public init(
         phase: Phase = .mapping,
@@ -220,7 +222,9 @@ public struct ScanProgress: Equatable, Sendable {
         itemCount: Int,
         totalLogicalSize: Int64,
         totalAllocatedSize: Int64,
-        elapsed: TimeInterval
+        elapsed: TimeInterval,
+        fractionCompleted: Double? = nil,
+        estimatedTimeRemaining: TimeInterval? = nil
     ) {
         self.phase = phase
         self.currentPath = currentPath
@@ -228,6 +232,52 @@ public struct ScanProgress: Equatable, Sendable {
         self.totalLogicalSize = totalLogicalSize
         self.totalAllocatedSize = totalAllocatedSize
         self.elapsed = elapsed
+        self.fractionCompleted = fractionCompleted.map { min(max($0, 0), 1) }
+        self.estimatedTimeRemaining = estimatedTimeRemaining
+    }
+}
+
+public struct SnapshotSaveProgress: Equatable, Sendable {
+    public var writtenEntries: Int
+    public var totalEntries: Int
+    public var elapsed: TimeInterval
+
+    public init(writtenEntries: Int, totalEntries: Int, elapsed: TimeInterval = 0) {
+        self.writtenEntries = writtenEntries
+        self.totalEntries = totalEntries
+        self.elapsed = elapsed
+    }
+
+    public var fractionCompleted: Double {
+        guard totalEntries > 0 else { return 1 }
+        return min(max(Double(writtenEntries) / Double(totalEntries), 0), 1)
+    }
+
+    public var estimatedTimeRemaining: TimeInterval? {
+        guard fractionCompleted > 0, fractionCompleted < 1, elapsed > 0 else { return nil }
+        return elapsed * (1 - fractionCompleted) / fractionCompleted
+    }
+}
+
+public struct SnapshotLoadProgress: Equatable, Sendable {
+    public var loadedEntries: Int
+    public var totalEntries: Int
+    public var elapsed: TimeInterval
+
+    public init(loadedEntries: Int, totalEntries: Int, elapsed: TimeInterval = 0) {
+        self.loadedEntries = loadedEntries
+        self.totalEntries = totalEntries
+        self.elapsed = elapsed
+    }
+
+    public var fractionCompleted: Double {
+        guard totalEntries > 0 else { return 1 }
+        return min(max(Double(loadedEntries) / Double(totalEntries), 0), 1)
+    }
+
+    public var estimatedTimeRemaining: TimeInterval? {
+        guard fractionCompleted > 0, fractionCompleted < 1, elapsed > 0 else { return nil }
+        return elapsed * (1 - fractionCompleted) / fractionCompleted
     }
 }
 

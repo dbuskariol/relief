@@ -6,8 +6,11 @@ import ReliefCore
 enum ReliefScanBenchmark {
     static func main() async throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
-        if arguments.first == "--snapshot", arguments.count == 2 {
-            try await benchmarkSnapshot(at: URL(fileURLWithPath: arguments[1]))
+        if arguments.first == "--snapshot", arguments.count == 2 || arguments.count == 3 {
+            try await benchmarkSnapshot(
+                at: URL(fileURLWithPath: arguments[1]),
+                resave: arguments.dropFirst(2).first == "--resave"
+            )
             return
         }
         guard let path = arguments.first else {
@@ -16,7 +19,7 @@ enum ReliefScanBenchmark {
                     """
                     usage:
                       ReliefScanBenchmark <path> [workers]
-                      ReliefScanBenchmark --snapshot <path-to-reliefscan>
+                      ReliefScanBenchmark --snapshot <path-to-reliefscan> [--resave]
 
                     """.utf8
                 )
@@ -46,7 +49,7 @@ enum ReliefScanBenchmark {
         print(String(format: "entries_per_second: %.0f", rate))
     }
 
-    private static func benchmarkSnapshot(at url: URL) async throws {
+    private static func benchmarkSnapshot(at url: URL, resave: Bool) async throws {
         guard url.pathExtension == "reliefscan",
               let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent)
         else {
@@ -69,6 +72,18 @@ enum ReliefScanBenchmark {
         print(String(format: "index_seconds: %.3f", indexSeconds))
         print("indexed_parents: \(index.childIndexes.count)")
         print("bounded_cleanup_entries: \(index.cleanupEntries.count)")
+
+        if resave {
+            let temporaryDirectory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ReliefSnapshotBenchmark-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+            let destinationStore = SnapshotStore(directory: temporaryDirectory)
+            let saveStarted = clock.now
+            let summary = try await destinationStore.save(snapshot)
+            let saveSeconds = seconds(saveStarted.duration(to: clock.now))
+            print(String(format: "save_seconds: %.3f", saveSeconds))
+            print("saved_bytes: \(summary.storageBytes)")
+        }
     }
 
     private static func seconds(_ duration: Duration) -> Double {

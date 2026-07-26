@@ -1,6 +1,22 @@
 import Foundation
+import os
 
 public actor SnapshotStore {
+    private struct EncodedChunk: Sendable {
+        var index: Int
+        var data: Data
+    }
+
+    private struct ChunkDescriptor: Sendable {
+        var index: Int
+        var range: Range<Int>
+    }
+
+    private struct DecodedChunk: Sendable {
+        var index: Int
+        var entries: [FileEntry]
+    }
+
     private struct ArchiveHeader: Codable {
         var version: Int
         var id: UUID
@@ -44,6 +60,10 @@ public actor SnapshotStore {
     private static let entryChunkSize = 4_096
     private static let maximumHeaderBytes = 64 * 1_024 * 1_024
     private static let maximumChunkBytes = 128 * 1_024 * 1_024
+    private static let signposter = OSSignposter(
+        subsystem: "com.relief.mac",
+        category: "SnapshotStore"
+    )
 
     private let directory: URL
     private let encoder: PropertyListEncoder
@@ -66,7 +86,13 @@ public actor SnapshotStore {
     }
 
     @discardableResult
-    public func save(_ snapshot: ScanSnapshot) throws -> ScanSummary {
+    public func save(
+        _ snapshot: ScanSnapshot,
+        progress: (@Sendable (SnapshotSaveProgress) async -> Void)? = nil
+    ) async throws -> ScanSummary {
+        let signpostID = Self.signposter.makeSignpostID()
+        let interval = Self.signposter.beginInterval("Save", id: signpostID)
+        defer { Self.signposter.endInterval("Save", interval) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let destination = url(for: snapshot.id)
         let temporary = directory
@@ -89,19 +115,11 @@ public actor SnapshotStore {
             try handle.write(contentsOf: Self.encodedUInt64(UInt64(headerData.count)))
             try handle.write(contentsOf: headerData)
 
-            var offset = 0
-            while offset < snapshot.entries.count {
-                try Task.checkCancellation()
-                let end = min(offset + Self.entryChunkSize, snapshot.entries.count)
-                let chunk = Array(snapshot.entries[offset..<end])
-                let chunkData = try encoder.encode(chunk)
-                guard chunkData.count <= Self.maximumChunkBytes else {
-                    throw ReliefError.invalidSnapshot
-                }
-                try handle.write(contentsOf: Self.encodedUInt64(UInt64(chunkData.count)))
-                try handle.write(contentsOf: chunkData)
-                offset = end
-            }
+            try await writeEntryChunks(
+                snapshot.entries,
+                to: handle,
+                progress: progress
+            )
             try handle.synchronize()
             try handle.close()
         } catch {
@@ -125,10 +143,93 @@ public actor SnapshotStore {
         return summary
     }
 
-    public func load(id: UUID) throws -> ScanSnapshot {
+    private func writeEntryChunks(
+        _ entries: [FileEntry],
+        to handle: FileHandle,
+        progress: (@Sendable (SnapshotSaveProgress) async -> Void)?
+    ) async throws {
+        guard !entries.isEmpty else { throw ReliefError.invalidSnapshot }
+        let chunkCount = (entries.count + Self.entryChunkSize - 1) / Self.entryChunkSize
+        let processorCount = ProcessInfo.processInfo.activeProcessorCount
+        let concurrency = min(max(processorCount / 2, 2), 8, chunkCount)
+        var lastProgressAt = ContinuousClock.now
+        let clock = ContinuousClock()
+        let startedAt = clock.now
+
+        try await withThrowingTaskGroup(of: EncodedChunk.self) { group in
+            var nextToSchedule = 0
+            var nextToWrite = 0
+            var pending: [Int: EncodedChunk] = [:]
+            pending.reserveCapacity(concurrency)
+
+            while nextToSchedule < concurrency {
+                let chunkIndex = nextToSchedule
+                group.addTask(priority: .userInitiated) {
+                    try Self.encodeChunk(entries, at: chunkIndex)
+                }
+                nextToSchedule += 1
+            }
+
+            while let encoded = try await group.next() {
+                try Task.checkCancellation()
+                pending[encoded.index] = encoded
+                while let contiguous = pending.removeValue(forKey: nextToWrite) {
+                    try handle.write(contentsOf: Self.encodedUInt64(UInt64(contiguous.data.count)))
+                    try handle.write(contentsOf: contiguous.data)
+                    nextToWrite += 1
+
+                    let now = clock.now
+                    if now - lastProgressAt >= .milliseconds(100)
+                        || nextToWrite == chunkCount {
+                        lastProgressAt = now
+                        await progress?(
+                            SnapshotSaveProgress(
+                                writtenEntries: min(
+                                    nextToWrite * Self.entryChunkSize,
+                                    entries.count
+                                ),
+                                totalEntries: entries.count,
+                                elapsed: Self.seconds(startedAt.duration(to: now))
+                            )
+                        )
+                    }
+                }
+
+                if nextToSchedule < chunkCount {
+                    let chunkIndex = nextToSchedule
+                    group.addTask(priority: .userInitiated) {
+                        try Self.encodeChunk(entries, at: chunkIndex)
+                    }
+                    nextToSchedule += 1
+                }
+            }
+        }
+    }
+
+    private static func encodeChunk(
+        _ entries: [FileEntry],
+        at chunkIndex: Int
+    ) throws -> EncodedChunk {
+        try Task.checkCancellation()
+        let start = chunkIndex * entryChunkSize
+        let end = min(start + entryChunkSize, entries.count)
+        guard start < end else { throw ReliefError.invalidSnapshot }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let data = try encoder.encode(Array(entries[start..<end]))
+        guard data.count <= maximumChunkBytes else {
+            throw ReliefError.invalidSnapshot
+        }
+        return EncodedChunk(index: chunkIndex, data: data)
+    }
+
+    public func load(
+        id: UUID,
+        progress: (@Sendable (SnapshotLoadProgress) async -> Void)? = nil
+    ) async throws -> ScanSnapshot {
         let scanURL = url(for: id)
         if try isCurrentArchive(at: scanURL) {
-            let snapshot = try loadCurrentArchive(at: scanURL)
+            let snapshot = try await loadCurrentArchive(at: scanURL, progress: progress)
             guard snapshot.id == id, snapshot.rootEntry != nil else {
                 throw ReliefError.invalidSnapshot
             }
@@ -263,26 +364,122 @@ public actor SnapshotStore {
         return header
     }
 
-    private func loadCurrentArchive(at url: URL) throws -> ScanSnapshot {
+    private func loadCurrentArchive(
+        at url: URL,
+        progress: (@Sendable (SnapshotLoadProgress) async -> Void)?
+    ) async throws -> ScanSnapshot {
+        let signpostID = Self.signposter.makeSignpostID()
+        let interval = Self.signposter.beginInterval("Load", id: signpostID)
+        defer { Self.signposter.endInterval("Load", interval) }
+
         let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        let header = try readCurrentArchiveHeader(from: handle)
+        let header: ArchiveHeader
+        var descriptors: [ChunkDescriptor] = []
+        do {
+            header = try readCurrentArchiveHeader(from: handle)
+            let chunkCount = (header.entryCount + Self.entryChunkSize - 1) / Self.entryChunkSize
+            descriptors.reserveCapacity(chunkCount)
+            for index in 0..<chunkCount {
+                try Task.checkCancellation()
+                let length = try readLength(from: handle, maximum: Self.maximumChunkBytes)
+                let offset = try handle.offset()
+                guard offset <= UInt64(Int.max),
+                      length <= Int.max - Int(offset)
+                else {
+                    throw ReliefError.invalidSnapshot
+                }
+                descriptors.append(
+                    ChunkDescriptor(
+                        index: index,
+                        range: Int(offset)..<(Int(offset) + length)
+                    )
+                )
+                try handle.seek(toOffset: offset + UInt64(length))
+            }
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+
+        let archive = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard descriptors.last?.range.upperBound ?? 0 <= archive.count else {
+            throw ReliefError.invalidSnapshot
+        }
         var entries: [FileEntry] = []
         entries.reserveCapacity(header.entryCount)
+        let processorCount = ProcessInfo.processInfo.activeProcessorCount
+        let concurrency = min(max(processorCount / 2, 2), 8, descriptors.count)
+        let clock = ContinuousClock()
+        var lastProgressAt = clock.now
+        let startedAt = clock.now
 
-        while entries.count < header.entryCount {
-            try Task.checkCancellation()
-            let chunkLength = try readLength(from: handle, maximum: Self.maximumChunkBytes)
-            guard let data = try handle.read(upToCount: chunkLength), data.count == chunkLength else {
-                throw ReliefError.invalidSnapshot
+        try await withThrowingTaskGroup(of: DecodedChunk.self) { group in
+            var nextToSchedule = 0
+            var nextToAppend = 0
+            var pending: [Int: [FileEntry]] = [:]
+            pending.reserveCapacity(concurrency)
+
+            while nextToSchedule < concurrency {
+                let descriptor = descriptors[nextToSchedule]
+                group.addTask(priority: .userInitiated) {
+                    try Self.decodeChunk(from: archive, descriptor: descriptor)
+                }
+                nextToSchedule += 1
             }
-            let chunk = try decoder.decode([FileEntry].self, from: data)
-            guard !chunk.isEmpty, entries.count + chunk.count <= header.entryCount else {
-                throw ReliefError.invalidSnapshot
+
+            while let decoded = try await group.next() {
+                try Task.checkCancellation()
+                pending[decoded.index] = decoded.entries
+                while let contiguous = pending.removeValue(forKey: nextToAppend) {
+                    guard !contiguous.isEmpty,
+                          entries.count + contiguous.count <= header.entryCount
+                    else {
+                        throw ReliefError.invalidSnapshot
+                    }
+                    entries.append(contentsOf: contiguous)
+                    nextToAppend += 1
+
+                    let now = clock.now
+                    if now - lastProgressAt >= .milliseconds(100)
+                        || entries.count == header.entryCount {
+                        lastProgressAt = now
+                        await progress?(
+                            SnapshotLoadProgress(
+                                loadedEntries: entries.count,
+                                totalEntries: header.entryCount,
+                                elapsed: Self.seconds(startedAt.duration(to: now))
+                            )
+                        )
+                    }
+                }
+
+                if nextToSchedule < descriptors.count {
+                    let descriptor = descriptors[nextToSchedule]
+                    group.addTask(priority: .userInitiated) {
+                        try Self.decodeChunk(from: archive, descriptor: descriptor)
+                    }
+                    nextToSchedule += 1
+                }
             }
-            entries.append(contentsOf: chunk)
+        }
+        guard entries.count == header.entryCount else {
+            throw ReliefError.invalidSnapshot
         }
         return header.snapshot(entries: entries)
+    }
+
+    private static func decodeChunk(
+        from archive: Data,
+        descriptor: ChunkDescriptor
+    ) throws -> DecodedChunk {
+        try Task.checkCancellation()
+        let decoder = PropertyListDecoder()
+        let entries = try decoder.decode(
+            [FileEntry].self,
+            from: archive.subdata(in: descriptor.range)
+        )
+        return DecodedChunk(index: descriptor.index, entries: entries)
     }
 
     private func readLength(from handle: FileHandle, maximum: Int) throws -> Int {
@@ -309,6 +506,12 @@ public actor SnapshotStore {
             UInt8((value >> 8) & 0xff),
             UInt8(value & 0xff),
         ])
+    }
+
+    private static func seconds(_ duration: Duration) -> TimeInterval {
+        let components = duration.components
+        return Double(components.seconds)
+            + Double(components.attoseconds) / 1_000_000_000_000_000_000
     }
 }
 

@@ -379,8 +379,16 @@ struct SnapshotStoreTests {
             entries: [rootEntry] + files
         )
 
-        _ = try await store.save(snapshot)
-        #expect(try await store.load(id: snapshot.id) == snapshot)
+        let saveProgress = ProgressCapture<SnapshotSaveProgress>()
+        _ = try await store.save(snapshot) { progress in
+            await saveProgress.append(progress)
+        }
+        let loadProgress = ProgressCapture<SnapshotLoadProgress>()
+        #expect(try await store.load(id: snapshot.id) { progress in
+            await loadProgress.append(progress)
+        } == snapshot)
+        #expect(await saveProgress.last?.fractionCompleted == 1)
+        #expect(await loadProgress.last?.fractionCompleted == 1)
     }
 
     @Test("Rules and cleanup history persist atomically")
@@ -692,5 +700,17 @@ private actor CompletionFlag {
 
     func markComplete() {
         isComplete = true
+    }
+}
+
+private actor ProgressCapture<Value: Sendable> {
+    private(set) var values: [Value] = []
+
+    var last: Value? {
+        values.last
+    }
+
+    func append(_ value: Value) {
+        values.append(value)
     }
 }

@@ -64,10 +64,32 @@ struct ScanView: View {
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                             }
+                            Spacer(minLength: 20)
+                            if let fraction = progress.fractionCompleted {
+                                VStack(alignment: .trailing, spacing: 3) {
+                                    Text(progressLabel(progress, fraction: fraction))
+                                        .font(.headline.monospacedDigit())
+                                    if let remaining = progress.estimatedTimeRemaining {
+                                        Text("About \(remainingLabel(remaining)) remaining")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .accessibilityElement(children: .combine)
+                            }
                         }
-                        ProgressView()
-                            .progressViewStyle(.linear)
-                            .opacity(model.isScanPaused ? 0.45 : 1)
+                        Group {
+                            if let fraction = progress.fractionCompleted {
+                                ProgressView(value: fraction)
+                                    .accessibilityValue(
+                                        "\(Int((fraction * 100).rounded())) percent"
+                                    )
+                            } else {
+                                ProgressView()
+                            }
+                        }
+                        .progressViewStyle(.linear)
+                        .opacity(model.isScanPaused ? 0.45 : 1)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 12)], spacing: 12) {
                             StatPanel(title: "Items", value: progress.itemCount.formatted(), symbol: "doc.on.doc", tint: .blue)
                             StatPanel(
@@ -171,5 +193,32 @@ struct ScanView: View {
         case .indexing:
             return "Preparing Explore"
         }
+    }
+
+    private func progressLabel(_ progress: ScanProgress, fraction: Double) -> String {
+        let percent = Int((fraction * 100).rounded())
+        switch progress.phase {
+        case .mapping:
+            return "Estimated \(percent)% mapped"
+        case .finalizing:
+            return "\(percent)% finalized"
+        case .saving:
+            return "\(percent)% saved"
+        case .indexing:
+            return "\(percent)% prepared"
+        }
+    }
+
+    private func remainingLabel(_ interval: TimeInterval) -> String {
+        let seconds = max(Int(interval.rounded(.up)), 1)
+        if seconds < 60 {
+            return "\(seconds)s"
+        }
+        if seconds < 3_600 {
+            return "\(Int(ceil(Double(seconds) / 60)))m"
+        }
+        let hours = seconds / 3_600
+        let minutes = (seconds % 3_600) / 60
+        return minutes == 0 ? "\(hours)h" : "\(hours)h \(minutes)m"
     }
 }

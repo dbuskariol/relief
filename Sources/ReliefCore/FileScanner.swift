@@ -19,6 +19,7 @@ public struct FileScanner: Sendable {
         root inputRoot: URL,
         options: ScanOptions = ScanOptions(),
         control: ScanControl = ScanControl(),
+        estimatedTotalAllocatedSize priorAllocatedSize: Int64? = nil,
         progress: (@Sendable (ScanProgress) async -> Void)? = nil
     ) async throws -> ScanSnapshot {
         let signpostID = Self.signposter.makeSignpostID()
@@ -46,10 +47,22 @@ public struct FileScanner: Sendable {
             .fileResourceIdentifierKey,
             .volumeIdentifierKey,
             .isVolumeKey,
-            .volumeNameKey
+            .volumeNameKey,
+            .volumeTotalCapacityKey,
+            .volumeAvailableCapacityKey
         ]
         let rootValues = try root.resourceValues(forKeys: keys)
         let rootVolumeID = String(describing: rootValues.volumeIdentifier)
+        let volumeUsedSize: Int64? = if rootValues.isVolume == true,
+                                        let total = rootValues.volumeTotalCapacity,
+                                        let available = rootValues.volumeAvailableCapacity {
+            max(Int64(total) - Int64(available), 0)
+        } else {
+            nil
+        }
+        let estimatedTotalAllocatedSize = [priorAllocatedSize, volumeUsedSize]
+            .compactMap { $0 }
+            .first { $0 > 0 }
         var issues: [ScanIssue] = []
         var rawEntries: [FileEntry] = []
         rawEntries.reserveCapacity(64_000)
@@ -103,13 +116,23 @@ public struct FileScanner: Sendable {
                 let now = clock.now
                 if now - lastProgressAt >= .milliseconds(100) {
                     lastProgressAt = now
+                    let elapsed = await control.activeElapsed(since: startedInstant)
+                    let fraction = Self.estimatedFraction(
+                        completedBytes: allocatedTotal,
+                        expectedBytes: estimatedTotalAllocatedSize
+                    )
                     await progress?(
                         ScanProgress(
                             currentPath: batch.directoryPath,
                             itemCount: rawEntries.count,
                             totalLogicalSize: logicalTotal,
                             totalAllocatedSize: allocatedTotal,
-                            elapsed: await control.activeElapsed(since: startedInstant)
+                            elapsed: elapsed,
+                            fractionCompleted: fraction,
+                            estimatedTimeRemaining: Self.estimatedTimeRemaining(
+                                fraction: fraction,
+                                elapsed: elapsed
+                            )
                         )
                     )
                 }
@@ -528,6 +551,27 @@ public struct FileScanner: Sendable {
             return path.hasPrefix("/")
         }
         return path == rootPath || path.hasPrefix(rootPath + "/")
+    }
+
+    private static func estimatedFraction(
+        completedBytes: Int64,
+        expectedBytes: Int64?
+    ) -> Double? {
+        guard let expectedBytes, expectedBytes > 0 else { return nil }
+        // The volume-used denominator can include protected metadata,
+        // snapshots, and explicitly excluded paths. Keep mapping below 100%
+        // until traversal actually completes.
+        return min(max(Double(completedBytes) / Double(expectedBytes), 0), 0.99)
+    }
+
+    private static func estimatedTimeRemaining(
+        fraction: Double?,
+        elapsed: TimeInterval
+    ) -> TimeInterval? {
+        guard let fraction, fraction >= 0.01, fraction < 1, elapsed >= 2 else {
+            return nil
+        }
+        return elapsed * (1 - fraction) / fraction
     }
 
     public static func category(

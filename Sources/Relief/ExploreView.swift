@@ -16,7 +16,24 @@ struct ExploreView: View {
             }
             Divider()
 
-            if model.selectedSnapshot == nil {
+            if model.isLoadingSnapshot {
+                VStack(spacing: 14) {
+                    ProgressView(
+                        value: model.snapshotLoadProgress?.fractionCompleted ?? 0
+                    )
+                    .progressViewStyle(.linear)
+                    .frame(maxWidth: 360)
+                    Text(snapshotLoadingTitle)
+                        .font(.headline)
+                    if let remaining = model.snapshotLoadProgress?.estimatedTimeRemaining {
+                        Text("About \(Int(max(remaining, 1).rounded(.up))) seconds remaining")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityElement(children: .combine)
+            } else if model.selectedSnapshot == nil {
                 EmptyWorkspace(
                     symbol: "square.grid.3x3",
                     title: "No scan open",
@@ -61,6 +78,13 @@ struct ExploreView: View {
             return "\(snapshot.fileCount.formatted()) files · \(ByteCountFormatter.relief.string(fromByteCount: snapshot.totalSize))"
         }
         return "Open a saved scan or start a new one."
+    }
+
+    private var snapshotLoadingTitle: String {
+        guard let progress = model.snapshotLoadProgress else {
+            return "Opening saved scan…"
+        }
+        return "Opening saved scan · \(Int((progress.fractionCompleted * 100).rounded()))%"
     }
 
     private var exploreToolbar: some View {
