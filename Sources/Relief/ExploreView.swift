@@ -282,7 +282,7 @@ private struct FileListView: View {
                         Button("Reveal in Finder") { model.reveal(entry) }
                         if !entry.isDirectory {
                             Divider()
-                            Button("Add to Cleanup") { model.cleanupSelection.insert(entry.id) }
+                            Button("Add to Cleanup") { model.addToCleanup(entry) }
                         }
                     }
                     .reliefTooltip(
@@ -557,7 +557,7 @@ private struct EntryInspector: View {
             }
             if !entry.isDirectory {
                 Button {
-                    model.cleanupSelection.insert(entry.id)
+                    model.addToCleanup(entry)
                     model.selectedSection = .cleanup
                 } label: {
                     Label("Add to Cleanup", systemImage: "plus")

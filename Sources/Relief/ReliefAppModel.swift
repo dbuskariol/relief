@@ -100,69 +100,18 @@ struct VolumeSummary: Identifiable {
 }
 
 private struct SnapshotComputedState: Sendable {
-    var childIndexes: [String: [Int]]
-    var entryIndexByID: [UUID: Int]
-    var categorySummaries: [CategorySummary]
-    var ageBuckets: [AgeBucket]
-    var largestFiles: [FileEntry]
-    var staleLargeFiles: [FileEntry]
-    var cleanupEntries: [FileEntry]
+    var index: ScanIndex
+    var cleanupEntriesByID: [UUID: FileEntry]
 
-    static let empty = SnapshotComputedState(
-        childIndexes: [:],
-        entryIndexByID: [:],
-        categorySummaries: [],
-        ageBuckets: [],
-        largestFiles: [],
-        staleLargeFiles: [],
-        cleanupEntries: []
-    )
+    static let empty = SnapshotComputedState(index: .empty, cleanupEntriesByID: [:])
 
     static func make(for snapshot: ScanSnapshot, now: Date = .now) -> SnapshotComputedState {
-        var childIndexes: [String: [Int]] = [:]
-        childIndexes.reserveCapacity(max(snapshot.entries.count / 8, 1))
-        var entryIndexByID: [UUID: Int] = [:]
-        entryIndexByID.reserveCapacity(snapshot.entries.count)
-        for (index, entry) in snapshot.entries.enumerated() {
-            entryIndexByID[entry.id] = index
-            if entry.path != snapshot.rootPath {
-                childIndexes[entry.parentPath, default: []].append(index)
-            }
-        }
-        for path in childIndexes.keys {
-            childIndexes[path]?.sort { lhs, rhs in
-                let left = snapshot.entries[lhs]
-                let right = snapshot.entries[rhs]
-                if left.effectiveSize != right.effectiveSize {
-                    return left.effectiveSize > right.effectiveSize
-                }
-                return left.name.localizedStandardCompare(right.name) == .orderedAscending
-            }
-        }
-
-        let analyzer = ScanAnalyzer()
-        let filesBySize = snapshot.entries
-            .filter { !$0.isDirectory }
-            .sorted { lhs, rhs in
-                if lhs.effectiveSize != rhs.effectiveSize {
-                    return lhs.effectiveSize > rhs.effectiveSize
-                }
-                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-            }
+        let index = ScanIndex.make(for: snapshot, now: now)
         return SnapshotComputedState(
-            childIndexes: childIndexes,
-            entryIndexByID: entryIndexByID,
-            categorySummaries: analyzer.categorySummaries(in: snapshot),
-            ageBuckets: analyzer.ageBuckets(in: snapshot, now: now),
-            largestFiles: Array(filesBySize.prefix(50)),
-            staleLargeFiles: analyzer.staleFiles(
-                in: snapshot,
-                olderThanDays: 180,
-                minimumSize: 100_000_000,
-                now: now,
-                limit: 100
-            ),
-            cleanupEntries: Array(filesBySize.lazy.filter { $0.effectiveSize >= 1_000_000 }.prefix(2_000))
+            index: index,
+            cleanupEntriesByID: Dictionary(
+                uniqueKeysWithValues: index.cleanupEntries.map { ($0.id, $0) }
+            )
         )
     }
 }
@@ -252,6 +201,7 @@ final class ReliefAppModel {
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var scopeAnalysisTask: Task<Void, Never>?
     @ObservationIgnored private var computedState = SnapshotComputedState.empty
+    @ObservationIgnored private var additionalCleanupEntriesByID: [UUID: FileEntry] = [:]
 
     init() {
         refreshVolumes()
@@ -305,44 +255,44 @@ final class ReliefAppModel {
             || minimumSizeFilter > 0 {
             return searchResults
         }
-        return computedState.childIndexes[focus, default: []].map { snapshot.entries[$0] }
+        return computedState.index.children(of: focus, in: snapshot)
     }
 
     var selectedEntry: FileEntry? {
         guard
-            let selectedEntryID,
-            let snapshot = selectedSnapshot,
-            let index = computedState.entryIndexByID[selectedEntryID]
+            let selectedEntryID
         else {
             return nil
         }
-        return snapshot.entries[index]
+        return visibleEntries.first { $0.id == selectedEntryID }
+            ?? searchResults.first { $0.id == selectedEntryID }
+            ?? computedState.cleanupEntriesByID[selectedEntryID]
+            ?? additionalCleanupEntriesByID[selectedEntryID]
     }
 
     var categorySummaries: [CategorySummary] {
-        computedState.categorySummaries
+        computedState.index.categorySummaries
     }
 
     var ageBuckets: [AgeBucket] {
-        computedState.ageBuckets
+        computedState.index.ageBuckets
     }
 
     var largestFiles: [FileEntry] {
-        computedState.largestFiles
+        computedState.index.largestFiles
     }
 
     var staleLargeFiles: [FileEntry] {
-        computedState.staleLargeFiles
+        computedState.index.staleLargeFiles
     }
 
     var cleanupEntries: [FileEntry] {
-        computedState.cleanupEntries
+        computedState.index.cleanupEntries
     }
 
     var selectedCleanupEntries: [FileEntry] {
-        guard let snapshot = selectedSnapshot else { return [] }
         return cleanupSelection.compactMap { id in
-            computedState.entryIndexByID[id].map { snapshot.entries[$0] }
+            computedState.cleanupEntriesByID[id] ?? additionalCleanupEntriesByID[id]
         }
     }
 
@@ -637,6 +587,13 @@ final class ReliefAppModel {
         pendingCleanup = PendingCleanup(rule: rule, candidates: entries)
     }
 
+    func addToCleanup(_ entry: FileEntry) {
+        if computedState.cleanupEntriesByID[entry.id] == nil {
+            additionalCleanupEntriesByID[entry.id] = entry
+        }
+        cleanupSelection.insert(entry.id)
+    }
+
     func confirmPendingCleanup() {
         guard let pendingCleanup else { return }
         self.pendingCleanup = nil
@@ -825,6 +782,7 @@ final class ReliefAppModel {
         searchResults = []
         selectedEntryID = nil
         cleanupSelection = []
+        additionalCleanupEntriesByID = [:]
         duplicateGroups = []
         focusPath = snapshot.rootPath
         scheduleScopeAnalysis()
@@ -890,8 +848,8 @@ final class ReliefAppModel {
         }
         let scopePath = focus
         if scopePath == snapshot.rootPath {
-            scopeCategorySummaries = computedState.categorySummaries
-            scopeActivityBuckets = computedState.ageBuckets
+            scopeCategorySummaries = computedState.index.categorySummaries
+            scopeActivityBuckets = computedState.index.ageBuckets
             isAnalyzingScope = false
             return
         }

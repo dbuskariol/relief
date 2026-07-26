@@ -490,6 +490,32 @@ struct ScanAnalyzerTests {
         #expect(analyzer.staleFiles(in: snapshot, olderThanDays: 60, now: now).count == 3)
         #expect(analyzer.largestFiles(in: snapshot, limit: 1).first?.name == "Archive.mov")
     }
+
+    @Test("Scan index performs bounded deterministic overview work")
+    func scanIndex() {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        let snapshot = ScanSnapshot.demo(now: now)
+        let index = ScanIndex.make(
+            for: snapshot,
+            now: now,
+            cleanupLimit: 3,
+            largestLimit: 2,
+            staleLimit: 2
+        )
+
+        #expect(index.children(of: snapshot.rootPath, in: snapshot).count == 5)
+        #expect(index.cleanupEntries.count == 3)
+        #expect(index.largestFiles.map(\.name) == ["Archive.mov", "Launch.mp4"])
+        #expect(index.staleLargeFiles == ScanAnalyzer().staleFiles(
+            in: snapshot,
+            olderThanDays: 180,
+            minimumSize: 100_000_000,
+            now: now,
+            limit: 2
+        ))
+        #expect(index.categorySummaries.first?.category == .movie)
+        #expect(index.ageBuckets == ScanAnalyzer().ageBuckets(in: snapshot, now: now))
+    }
 }
 
 @Suite("Duplicate analysis")
