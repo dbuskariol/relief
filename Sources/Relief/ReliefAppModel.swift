@@ -65,6 +65,74 @@ struct VolumeSummary: Identifiable {
     var usedFraction: Double { total > 0 ? Double(used) / Double(total) : 0 }
 }
 
+private struct SnapshotComputedState: Sendable {
+    var childIndexes: [String: [Int]]
+    var entryIndexByID: [UUID: Int]
+    var categorySummaries: [CategorySummary]
+    var ageBuckets: [AgeBucket]
+    var largestFiles: [FileEntry]
+    var staleLargeFiles: [FileEntry]
+    var cleanupEntries: [FileEntry]
+
+    static let empty = SnapshotComputedState(
+        childIndexes: [:],
+        entryIndexByID: [:],
+        categorySummaries: [],
+        ageBuckets: [],
+        largestFiles: [],
+        staleLargeFiles: [],
+        cleanupEntries: []
+    )
+
+    static func make(for snapshot: ScanSnapshot, now: Date = .now) -> SnapshotComputedState {
+        var childIndexes: [String: [Int]] = [:]
+        childIndexes.reserveCapacity(max(snapshot.entries.count / 8, 1))
+        var entryIndexByID: [UUID: Int] = [:]
+        entryIndexByID.reserveCapacity(snapshot.entries.count)
+        for (index, entry) in snapshot.entries.enumerated() {
+            entryIndexByID[entry.id] = index
+            if entry.path != snapshot.rootPath {
+                childIndexes[entry.parentPath, default: []].append(index)
+            }
+        }
+        for path in childIndexes.keys {
+            childIndexes[path]?.sort { lhs, rhs in
+                let left = snapshot.entries[lhs]
+                let right = snapshot.entries[rhs]
+                if left.effectiveSize != right.effectiveSize {
+                    return left.effectiveSize > right.effectiveSize
+                }
+                return left.name.localizedStandardCompare(right.name) == .orderedAscending
+            }
+        }
+
+        let analyzer = ScanAnalyzer()
+        let filesBySize = snapshot.entries
+            .filter { !$0.isDirectory }
+            .sorted { lhs, rhs in
+                if lhs.effectiveSize != rhs.effectiveSize {
+                    return lhs.effectiveSize > rhs.effectiveSize
+                }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+        return SnapshotComputedState(
+            childIndexes: childIndexes,
+            entryIndexByID: entryIndexByID,
+            categorySummaries: analyzer.categorySummaries(in: snapshot),
+            ageBuckets: analyzer.ageBuckets(in: snapshot, now: now),
+            largestFiles: Array(filesBySize.prefix(50)),
+            staleLargeFiles: analyzer.staleFiles(
+                in: snapshot,
+                olderThanDays: 180,
+                minimumSize: 100_000_000,
+                now: now,
+                limit: 100
+            ),
+            cleanupEntries: Array(filesBySize.lazy.filter { $0.effectiveSize >= 1_000_000 }.prefix(2_000))
+        )
+    }
+}
+
 @MainActor
 @Observable
 final class ReliefAppModel {
@@ -76,9 +144,17 @@ final class ReliefAppModel {
     var isScanning = false
     var isLoadingSnapshot = false
     var focusPath: String?
-    var searchText = ""
-    var categoryFilter: FileCategory?
-    var minimumSizeFilter: Int64 = 0
+    var searchText = "" {
+        didSet { scheduleSearch() }
+    }
+    var categoryFilter: FileCategory? {
+        didSet { scheduleSearch() }
+    }
+    var minimumSizeFilter: Int64 = 0 {
+        didSet { scheduleSearch() }
+    }
+    var searchResults: [FileEntry] = []
+    var isSearching = false
     var selectedEntryID: UUID?
     var cleanupSelection: Set<UUID> = []
     var duplicateGroups: [DuplicateGroup] = []
@@ -100,6 +176,8 @@ final class ReliefAppModel {
     @ObservationIgnored private var duplicateTask: Task<Void, Never>?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var computedState = SnapshotComputedState.empty
 
     init() {
         refreshVolumes()
@@ -117,6 +195,7 @@ final class ReliefAppModel {
         duplicateTask?.cancel()
         loadTask?.cancel()
         previewTask?.cancel()
+        searchTask?.cancel()
     }
 
     var focus: String {
@@ -128,42 +207,47 @@ final class ReliefAppModel {
         if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || categoryFilter != nil
             || minimumSizeFilter > 0 {
-            return ScanAnalyzer().search(
-                searchText,
-                in: snapshot,
-                minimumSize: minimumSizeFilter,
-                category: categoryFilter
-            )
+            return searchResults
         }
-        return ScanAnalyzer().children(of: focus, in: snapshot)
+        return computedState.childIndexes[focus, default: []].map { snapshot.entries[$0] }
     }
 
     var selectedEntry: FileEntry? {
-        guard let selectedEntryID, let snapshot = selectedSnapshot else { return nil }
-        return snapshot.entries.first { $0.id == selectedEntryID }
+        guard
+            let selectedEntryID,
+            let snapshot = selectedSnapshot,
+            let index = computedState.entryIndexByID[selectedEntryID]
+        else {
+            return nil
+        }
+        return snapshot.entries[index]
     }
 
     var categorySummaries: [CategorySummary] {
-        selectedSnapshot.map { ScanAnalyzer().categorySummaries(in: $0) } ?? []
+        computedState.categorySummaries
     }
 
     var ageBuckets: [AgeBucket] {
-        selectedSnapshot.map { ScanAnalyzer().ageBuckets(in: $0) } ?? []
+        computedState.ageBuckets
     }
 
     var largestFiles: [FileEntry] {
-        selectedSnapshot.map { ScanAnalyzer().largestFiles(in: $0, limit: 50) } ?? []
+        computedState.largestFiles
     }
 
     var staleLargeFiles: [FileEntry] {
-        selectedSnapshot.map {
-            ScanAnalyzer().staleFiles(in: $0, olderThanDays: 180, minimumSize: 100_000_000, limit: 100)
-        } ?? []
+        computedState.staleLargeFiles
+    }
+
+    var cleanupEntries: [FileEntry] {
+        computedState.cleanupEntries
     }
 
     var selectedCleanupEntries: [FileEntry] {
         guard let snapshot = selectedSnapshot else { return [] }
-        return snapshot.entries.filter { cleanupSelection.contains($0.id) }
+        return cleanupSelection.compactMap { id in
+            computedState.entryIndexByID[id].map { snapshot.entries[$0] }
+        }
     }
 
     var totalSelectedCleanupSize: Int64 {
@@ -234,11 +318,10 @@ final class ReliefAppModel {
                 }
                 guard !Task.isCancelled else { return }
                 _ = try await self.snapshotStore.save(snapshot)
-                self.selectedSnapshot = snapshot
-                self.focusPath = snapshot.rootPath
-                self.searchText = ""
-                self.categoryFilter = nil
-                self.cleanupSelection = []
+                let computed = await Task.detached(priority: .userInitiated) {
+                    SnapshotComputedState.make(for: snapshot)
+                }.value
+                self.apply(snapshot: snapshot, computed: computed)
                 self.summaries = try await self.snapshotStore.summaries()
                 self.isScanning = false
                 self.selectedSection = .explore
@@ -267,11 +350,10 @@ final class ReliefAppModel {
             do {
                 let snapshot = try await self.snapshotStore.load(id: id)
                 guard !Task.isCancelled else { return }
-                self.selectedSnapshot = snapshot
-                self.focusPath = snapshot.rootPath
-                self.selectedEntryID = nil
-                self.cleanupSelection = []
-                self.duplicateGroups = []
+                let computed = await Task.detached(priority: .userInitiated) {
+                    SnapshotComputedState.make(for: snapshot)
+                }.value
+                self.apply(snapshot: snapshot, computed: computed)
                 self.isLoadingSnapshot = false
                 self.selectedSection = section
             } catch {
@@ -288,6 +370,8 @@ final class ReliefAppModel {
                 if selectedSnapshot?.id == id {
                     selectedSnapshot = nil
                     focusPath = nil
+                    computedState = .empty
+                    searchResults = []
                 }
                 summaries = try await snapshotStore.summaries()
             } catch {
@@ -498,6 +582,7 @@ final class ReliefAppModel {
     func installDemoScenario() {
         let snapshot = ScanSnapshot.demo()
         selectedSnapshot = snapshot
+        computedState = SnapshotComputedState.make(for: snapshot)
         focusPath = snapshot.rootPath
         summaries = [snapshot.summary(storageBytes: 742_000)]
         selectedSection = .dashboard
@@ -520,6 +605,57 @@ final class ReliefAppModel {
             } catch {
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    private func apply(snapshot: ScanSnapshot, computed: SnapshotComputedState) {
+        searchTask?.cancel()
+        selectedSnapshot = snapshot
+        computedState = computed
+        focusPath = snapshot.rootPath
+        searchText = ""
+        categoryFilter = nil
+        minimumSizeFilter = 0
+        searchResults = []
+        selectedEntryID = nil
+        cleanupSelection = []
+        duplicateGroups = []
+    }
+
+    private func scheduleSearch() {
+        searchTask?.cancel()
+        guard let snapshot = selectedSnapshot else {
+            searchResults = []
+            isSearching = false
+            return
+        }
+        let query = searchText
+        let category = categoryFilter
+        let minimumSize = minimumSizeFilter
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || category != nil
+                || minimumSize > 0
+        else {
+            searchResults = []
+            isSearching = false
+            return
+        }
+        searchResults = []
+        isSearching = true
+        searchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            let results = await Task.detached(priority: .userInitiated) {
+                ScanAnalyzer().search(
+                    query,
+                    in: snapshot,
+                    minimumSize: minimumSize,
+                    category: category
+                )
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.searchResults = results
+            self.isSearching = false
         }
     }
 

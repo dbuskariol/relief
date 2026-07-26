@@ -28,8 +28,9 @@ Expensive work is explicit:
 - duplicate hashing runs only when requested;
 - quick hashes eliminate most same-size candidates before full SHA-256;
 - file reads are streamed in 1 MiB chunks;
-- search and breakdown views use the saved in-memory index;
-- scan, duplicate, load, and preview tasks own cancellation;
+- folder navigation, breakdowns, and cleanup suggestions use precomputed immutable caches;
+- debounced search runs away from the main actor and cancels superseded queries;
+- scan, duplicate, load, search, and preview tasks own cancellation;
 - `OSSignposter` intervals cover scan, hash, and cleanup work for Instruments.
 
 APFS clones can share physical extents that public file-level allocated-size metadata cannot attribute precisely. Relief reports the filesystem’s allocated-size values and does not invent block-sharing precision.
@@ -84,4 +85,3 @@ The product-specific Sparkle EdDSA public key in `Packaging/Relief.app.plist` mu
 - `Documentation`: architecture, release notes, and release operator guide
 
 See [Architecture](Documentation/ARCHITECTURE.md), [Security](SECURITY.md), and [Releasing](Documentation/RELEASING.md).
-

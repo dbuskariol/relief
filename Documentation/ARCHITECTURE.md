@@ -29,13 +29,15 @@ There is no content hashing, thumbnailing, Quick Look generation, MIME sniffing,
 
 ## Saved scans and indexed views
 
-`ScanSnapshot` is a flat immutable metadata index. A flat representation avoids deeply recursive decoding, makes search linear and cache-friendly, and lets each view derive exactly what it needs:
+`ScanSnapshot` is a flat immutable metadata index. A flat representation avoids deeply recursive decoding and keeps search cache-friendly. When a snapshot opens, Relief builds path-to-child and identifier-to-entry indexes, category and age summaries, and bounded largest/stale/cleanup lists once on a detached task. Views then read those immutable caches instead of rescanning or resorting the full entry array during SwiftUI updates:
 
 - immediate children for treemap/list navigation;
 - case- and diacritic-insensitive path search;
 - category totals;
 - modification-age buckets;
 - largest and stale-file indexes.
+
+Interactive search is debounced and runs away from the main actor. Each new query cancels the previous task, while unfiltered folder navigation stays effectively constant-time through the child index.
 
 Snapshots are historical evidence, not live filesystem truth. Cleanup therefore revalidates current file type, size, and modification date immediately before a Trash move.
 
@@ -97,4 +99,3 @@ These are replaceable local application records, not backups. User files remain 
 ## Privacy and updates
 
 Relief declares no tracking and no collected data. Network activity is restricted to Sparkle’s signed update feed. Release packaging rejects an absent or placeholder product-specific EdDSA key, an unsigned feed, verification-disabled extraction, a non-universal executable, missing Hardened Runtime, debug entitlements, missing privacy manifest, invalid nested signatures, or an unstapled shipping artifact.
-

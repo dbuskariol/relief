@@ -60,6 +60,7 @@ struct CleanupView: View {
                         Button("Select suggested") {
                             model.cleanupSelection = Set(suggestedEntries.map(\.id))
                         }
+                        .disabled(suggestedEntries.isEmpty)
                         Button("Clear") {
                             model.cleanupSelection.removeAll()
                         }
@@ -69,39 +70,48 @@ struct CleanupView: View {
                     .padding(.vertical, 10)
                     Divider()
 
-                    Table(cleanupEntries, selection: $model.cleanupSelection) {
-                        TableColumn("Name") { entry in
-                            HStack(spacing: 7) {
-                                EntryIcon(entry: entry)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(entry.name)
-                                    Text(entry.parentPath)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
+                    if cleanupEntries.isEmpty {
+                        EmptyWorkspace(
+                            symbol: "checkmark.circle",
+                            title: "No large files in this scan",
+                            message: "Relief shows cleanup candidates of at least 1 MB here. Use Explore for smaller files."
+                        )
+                        .padding(20)
+                    } else {
+                        Table(cleanupEntries, selection: $model.cleanupSelection) {
+                            TableColumn("Name") { entry in
+                                HStack(spacing: 7) {
+                                    EntryIcon(entry: entry)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(entry.name)
+                                        Text(entry.parentPath)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                }
+                                .contextMenu {
+                                    Button("Reveal in Finder") { model.reveal(entry) }
+                                    Button("Open") { model.open(entry) }
                                 }
                             }
-                            .contextMenu {
-                                Button("Reveal in Finder") { model.reveal(entry) }
-                                Button("Open") { model.open(entry) }
+                            .width(min: 280, ideal: 520)
+                            TableColumn("Reason") { entry in
+                                Text(reason(for: entry))
+                                    .foregroundStyle(reasonColor(for: entry))
                             }
+                            .width(min: 130, ideal: 180)
+                            TableColumn("Modified") { entry in
+                                Text(entry.modifiedAt?.formatted(date: .abbreviated, time: .omitted) ?? "—")
+                            }
+                            .width(105)
+                            TableColumn("Size") { entry in
+                                Text(ByteCountFormatter.relief.string(fromByteCount: entry.effectiveSize))
+                                    .monospacedDigit()
+                            }
+                            .width(90)
                         }
-                        .width(min: 280, ideal: 520)
-                        TableColumn("Reason") { entry in
-                            Text(reason(for: entry))
-                                .foregroundStyle(reasonColor(for: entry))
-                        }
-                        .width(min: 130, ideal: 180)
-                        TableColumn("Modified") { entry in
-                            Text(entry.modifiedAt?.formatted(date: .abbreviated, time: .omitted) ?? "—")
-                        }
-                        .width(105)
-                        TableColumn("Size") { entry in
-                            Text(ByteCountFormatter.relief.string(fromByteCount: entry.effectiveSize))
-                                .monospacedDigit()
-                        }
-                        .width(90)
                     }
                 }
             }
@@ -110,13 +120,7 @@ struct CleanupView: View {
     }
 
     private var cleanupEntries: [FileEntry] {
-        guard let snapshot = model.selectedSnapshot else { return [] }
-        return Array(
-            snapshot.entries.lazy
-                .filter { !$0.isDirectory && $0.effectiveSize >= 50_000_000 }
-                .sorted { $0.effectiveSize > $1.effectiveSize }
-                .prefix(2_000)
-        )
+        model.cleanupEntries
     }
 
     private var suggestedEntries: [FileEntry] {
@@ -145,4 +149,3 @@ struct CleanupView: View {
         suggestedEntries.contains(where: { $0.id == entry.id }) ? .orange : .secondary
     }
 }
-

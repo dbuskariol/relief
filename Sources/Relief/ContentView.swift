@@ -14,13 +14,12 @@ struct ContentView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .background(ReliefTheme.background)
-        .alert("Relief", isPresented: messageAlertBinding) {
+        .alert("Relief", isPresented: errorAlertBinding) {
             Button("OK") {
                 model.errorMessage = nil
-                model.notice = nil
             }
         } message: {
-            Text(model.errorMessage ?? model.notice ?? "")
+            Text(model.errorMessage ?? "")
         }
         .alert("Move Items to Trash?", isPresented: cleanupAlertBinding) {
             Button("Cancel", role: .cancel) {
@@ -34,6 +33,31 @@ struct ContentView: View {
                 Text("\(pending.candidates.count.formatted()) items using \(ByteCountFormatter.relief.string(fromByteCount: pending.candidates.reduce(0) { $0 + $1.effectiveSize })) will be moved to Trash. You can restore them from Trash until it is emptied.")
             }
         }
+        .overlay(alignment: .bottom) {
+            if let notice = model.notice {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(notice)
+                        .font(.callout)
+                    Button {
+                        model.notice = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().stroke(ReliefTheme.border))
+                .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
+                .padding(.bottom, 18)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: model.notice)
     }
 
     @ViewBuilder
@@ -50,13 +74,12 @@ struct ContentView: View {
         }
     }
 
-    private var messageAlertBinding: Binding<Bool> {
+    private var errorAlertBinding: Binding<Bool> {
         Binding(
-            get: { model.errorMessage != nil || model.notice != nil },
+            get: { model.errorMessage != nil },
             set: { shown in
                 if !shown {
                     model.errorMessage = nil
-                    model.notice = nil
                 }
             }
         )
@@ -96,7 +119,7 @@ private struct ReliefSidebar: View {
                     Label("Current scan", systemImage: "internaldrive")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Text(snapshot.volumeName ?? URL(fileURLWithPath: snapshot.rootPath).lastPathComponent)
+                    Text(snapshot.displayName)
                         .font(.caption)
                         .lineLimit(1)
                     HStack {
@@ -152,4 +175,3 @@ private struct ReliefSidebar: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
-

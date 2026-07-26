@@ -95,6 +95,11 @@ struct ExploreView: View {
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 220)
                 .accessibilityLabel("Search scan")
+            if model.isSearching {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Searching")
+            }
         }
         .controlSize(.small)
         .padding(.horizontal, 14)
@@ -157,7 +162,7 @@ private struct BreadcrumbView: View {
         let root = snapshot.rootPath
         var result = [BreadcrumbPart(
             path: root,
-            title: snapshot.volumeName ?? URL(fileURLWithPath: root).lastPathComponent
+            title: snapshot.displayName
         )]
         guard model.focus != root else { return result }
         let suffix = model.focus.dropFirst(root.count).split(separator: "/")
@@ -386,4 +391,3 @@ private struct InspectorRow: View {
         .font(.caption)
     }
 }
-

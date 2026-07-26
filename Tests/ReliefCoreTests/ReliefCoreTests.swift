@@ -62,6 +62,22 @@ struct FileScannerTests {
         #expect(files.filter { $0.allocatedSize > 0 }.count == 1)
         #expect(files.reduce(0) { $0 + $1.allocatedSize } == snapshot.totalSize)
     }
+
+    @Test("Directories inherit their dominant file category")
+    func dominantDirectoryCategory() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let media = root.appendingPathComponent("Media", isDirectory: true)
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 32_768).write(to: media.appendingPathComponent("cover.jpg"))
+        try Data(repeating: 2, count: 262_144).write(to: media.appendingPathComponent("clip.mp4"))
+
+        let snapshot = try await FileScanner().scan(root: root)
+        let mediaEntry = try #require(snapshot.entries.first { $0.path == media.path })
+
+        #expect(mediaEntry.category == .movie)
+        #expect(snapshot.rootEntry?.category == .movie)
+    }
 }
 
 @Suite("Snapshot persistence")

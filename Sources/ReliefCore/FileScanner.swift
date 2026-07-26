@@ -199,6 +199,16 @@ public struct FileScanner: Sendable {
             var logical: Int64 = 0
             var allocated: Int64 = 0
             var files: Int = 0
+            var bytesByCategory: [FileCategory: Int64] = [:]
+        }
+
+        func dominantCategory(in aggregate: Aggregate) -> FileCategory? {
+            aggregate.bytesByCategory.max(by: { left, right in
+                if left.value != right.value {
+                    return left.value < right.value
+                }
+                return left.key.rawValue > right.key.rawValue
+            })?.key
         }
 
         var aggregateByPath: [String: Aggregate] = [:]
@@ -210,6 +220,7 @@ public struct FileScanner: Sendable {
                 aggregate.logical += entry.logicalSize
                 aggregate.allocated += entry.allocatedSize
                 aggregate.files += 1
+                aggregate.bytesByCategory[entry.category, default: 0] += entry.allocatedSize
                 aggregateByPath[parent] = aggregate
                 if parent == root.path { break }
                 parent = URL(fileURLWithPath: parent).deletingLastPathComponent().path
@@ -229,7 +240,9 @@ public struct FileScanner: Sendable {
             descendantFileCount: rootAggregate.files,
             modifiedAt: rootValues.contentModificationDate,
             createdAt: rootValues.creationDate,
-            category: .folder,
+            category: rootValues.isPackage == true
+                ? Self.category(for: root, contentType: rootValues.contentType, isDirectory: true, isPackage: true)
+                : dominantCategory(in: rootAggregate) ?? .folder,
             contentType: rootValues.contentType?.identifier,
             resourceIdentifier: rootValues.fileResourceIdentifier.map { String(describing: $0) }
         )
@@ -242,6 +255,10 @@ public struct FileScanner: Sendable {
             result.logicalSize = aggregate.logical
             result.allocatedSize = aggregate.allocated
             result.descendantFileCount = aggregate.files
+            if !result.isPackage,
+               let dominant = dominantCategory(in: aggregate) {
+                result.category = dominant
+            }
             return result
         }
         return [rootEntry] + updated

@@ -170,7 +170,7 @@ private struct SavedScanRow: View {
                 .foregroundStyle(.cyan)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 3) {
-                Text(summary.volumeName ?? URL(fileURLWithPath: summary.rootPath).lastPathComponent)
+                Text(summary.displayName)
                     .font(.subheadline.weight(.medium))
                 Text(summary.rootPath)
                     .font(.caption)

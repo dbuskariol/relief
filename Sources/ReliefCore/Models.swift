@@ -221,6 +221,14 @@ public struct ScanSnapshot: Codable, Hashable, Identifiable, Sendable {
         entries.first { $0.path == rootPath }
     }
 
+    public var displayName: String {
+        if rootPath == "/" {
+            return volumeName ?? "Startup Volume"
+        }
+        let name = URL(fileURLWithPath: rootPath).lastPathComponent
+        return name.isEmpty ? (volumeName ?? rootPath) : name
+    }
+
     public var totalSize: Int64 {
         rootEntry?.effectiveSize ?? entries.filter { !$0.isDirectory }.reduce(0) { $0 + $1.effectiveSize }
     }
@@ -315,6 +323,14 @@ public struct ScanSummary: Codable, Hashable, Identifiable, Sendable {
         self.fileCount = fileCount
         self.issueCount = issueCount
         self.storageBytes = storageBytes
+    }
+
+    public var displayName: String {
+        if rootPath == "/" {
+            return volumeName ?? "Startup Volume"
+        }
+        let name = URL(fileURLWithPath: rootPath).lastPathComponent
+        return name.isEmpty ? (volumeName ?? rootPath) : name
     }
 }
 

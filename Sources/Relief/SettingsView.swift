@@ -46,6 +46,7 @@ struct SettingsView: View {
                         )
                     )
                     .toggleStyle(.switch)
+                    .disabled(model.scheduledServiceStatus == .notFound)
                 }
                 Text("macOS owns registration and launch timing. ReliefAgent wakes at a bounded interval, evaluates due rules, respects power policies, and exits.")
                     .font(.caption)
@@ -94,7 +95,11 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Relief 0.1.0")
                             .font(.subheadline.weight(.medium))
-                        Text("Signed Sparkle feeds and verification before extraction are required.")
+                        Text(
+                            softwareUpdates.isConfigured
+                                ? "Signed Sparkle feeds and verification before extraction are required."
+                                : "Update signing is not configured in this development build."
+                        )
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
