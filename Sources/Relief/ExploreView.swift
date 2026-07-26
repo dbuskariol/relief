@@ -128,6 +128,11 @@ struct ExploreView: View {
                 ProgressView()
                     .controlSize(.small)
                     .accessibilityLabel("Searching")
+            } else if model.searchResultsTruncated {
+                Text("Top \(model.searchResults.count.formatted()) matches")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .help("Refine the folder, type, activity, size, or text filters to narrow these results.")
             }
         }
         .controlSize(.small)

@@ -190,6 +190,7 @@ final class ReliefAppModel {
         didSet { scheduleSearch() }
     }
     var searchResults: [FileEntry] = []
+    var searchResultsTruncated = false
     var isSearching = false
     var scopeCategorySummaries: [CategorySummary] = []
     var scopeActivityBuckets: [AgeBucket] = []
@@ -598,6 +599,7 @@ final class ReliefAppModel {
                     computedState = .empty
                     resetDiskPresentation()
                     searchResults = []
+                    searchResultsTruncated = false
                 }
                 summaries = try await snapshotStore.summaries()
             } catch {
@@ -913,6 +915,7 @@ final class ReliefAppModel {
         activityFilter = nil
         minimumSizeFilter = 0
         searchResults = []
+        searchResultsTruncated = false
         selectedEntryID = nil
         cleanupSelection = []
         additionalCleanupEntriesByID = [:]
@@ -946,6 +949,7 @@ final class ReliefAppModel {
         activityFilter = nil
         minimumSizeFilter = 0
         searchResults = []
+        searchResultsTruncated = false
         selectedEntryID = nil
         cleanupSelection = []
         additionalCleanupEntriesByID = [:]
@@ -978,6 +982,7 @@ final class ReliefAppModel {
         searchTask?.cancel()
         guard hasSelectedScan else {
             searchResults = []
+            searchResultsTruncated = false
             isSearching = false
             return
         }
@@ -986,16 +991,19 @@ final class ReliefAppModel {
         let activityPeriod = activityFilter
         let minimumSize = minimumSizeFilter
         let scopePath = focus
+        let visibleLimit = Self.visibleSearchResultLimit
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || category != nil
                 || activityPeriod != nil
                 || minimumSize > 0
         else {
             searchResults = []
+            searchResultsTruncated = false
             isSearching = false
             return
         }
         searchResults = []
+        searchResultsTruncated = false
         isSearching = true
         if let index = selectedDiskIndex {
             searchTask = Task { [weak self] in
@@ -1007,12 +1015,14 @@ final class ReliefAppModel {
                         scopePath: scopePath,
                         minimumSize: minimumSize,
                         category: category,
-                        activityPeriod: activityPeriod
+                        activityPeriod: activityPeriod,
+                        limit: visibleLimit + 1
                     )
                     guard let self, !Task.isCancelled, self.focus == scopePath else {
                         return
                     }
-                    self.searchResults = results
+                    self.searchResultsTruncated = results.count > visibleLimit
+                    self.searchResults = Array(results.prefix(visibleLimit))
                     self.isSearching = false
                 } catch is CancellationError {
                     return
@@ -1026,6 +1036,7 @@ final class ReliefAppModel {
         }
         guard let snapshot = selectedSnapshot else {
             searchResults = []
+            searchResultsTruncated = false
             isSearching = false
             return
         }
@@ -1039,11 +1050,13 @@ final class ReliefAppModel {
                     minimumSize: minimumSize,
                     category: category,
                     activityPeriod: activityPeriod,
-                    scopePath: scopePath
+                    scopePath: scopePath,
+                    limit: visibleLimit + 1
                 )
             }.value
             guard let self, !Task.isCancelled else { return }
-            self.searchResults = results
+            self.searchResultsTruncated = results.count > visibleLimit
+            self.searchResults = Array(results.prefix(visibleLimit))
             self.isSearching = false
         }
     }
@@ -1125,6 +1138,7 @@ final class ReliefAppModel {
         }
     }
 
+    private static let visibleSearchResultLimit = 1_000
     private static let agentService = SMAppService.agent(plistName: "com.relief.mac.agent.plist")
 }
 
