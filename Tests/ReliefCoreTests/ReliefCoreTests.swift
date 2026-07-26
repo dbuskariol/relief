@@ -182,15 +182,20 @@ struct ScanControlTests {
         let control = ScanControl()
         let start = ContinuousClock.now
         await control.pause()
+        try await Task.sleep(for: .milliseconds(40))
+        let firstPausedSample = await control.activeElapsed(since: start)
         try await Task.sleep(for: .milliseconds(80))
-        let whilePaused = await control.activeElapsed(since: start)
+        let secondPausedSample = await control.activeElapsed(since: start)
         await control.resume()
         try await Task.sleep(for: .milliseconds(20))
         let afterResume = await control.activeElapsed(since: start)
 
-        #expect(whilePaused < 0.03)
-        #expect(afterResume >= 0.015)
-        #expect(afterResume < 0.07)
+        // Scheduling before pause() reaches the actor is legitimately active
+        // time and can be substantial on a loaded CI runner. The invariant is
+        // that active time does not advance while paused, then advances again
+        // after resume.
+        #expect(abs(secondPausedSample - firstPausedSample) < 0.005)
+        #expect(afterResume - secondPausedSample >= 0.015)
     }
 }
 
