@@ -14,7 +14,12 @@ fi
 VERSION="$(relief_plist_value CFBundleShortVersionString "$APP/Contents/Info.plist")"
 BUILD="$(relief_plist_value CFBundleVersion "$APP/Contents/Info.plist")"
 BASE="Relief-$VERSION-$BUILD"
-for artifact in "$BASE.zip" "$BASE.dmg" "$BASE.md" appcast.xml; do
+ARTIFACTS=("$BASE.zip" "$BASE.dmg" "$BASE.md" appcast.xml)
+while IFS= read -r artifact; do
+  [[ -n "$artifact" ]] || continue
+  ARTIFACTS+=("$artifact")
+done < <(relief_appcast_delta_artifacts "$UPDATES/appcast.xml")
+for artifact in "${ARTIFACTS[@]}"; do
   [[ -f "$UPDATES/$artifact" ]] || relief_fail "missing release artifact: $artifact"
 done
 if [[ "${RELIEF_ALLOW_UNNOTARIZED_PACKAGE:-0}" == "1" ]]; then
@@ -24,7 +29,7 @@ else
 fi
 (
   cd "$UPDATES"
-  /usr/bin/shasum -a 256 "$BASE.zip" "$BASE.dmg" "$BASE.md" appcast.xml >SHA256SUMS
+  /usr/bin/shasum -a 256 "${ARTIFACTS[@]}" >SHA256SUMS
 )
 MANIFEST="$UPDATES/release.json"
 PLIST="$UPDATES/.release.plist"
@@ -60,7 +65,7 @@ PLIST="$UPDATES/.release.plist"
 )" "$PLIST"
 /usr/bin/plutil -insert createdAt -string "$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')" "$PLIST"
 /usr/bin/plutil -insert artifacts -array "$PLIST"
-for artifact in "$BASE.zip" "$BASE.dmg" "$BASE.md" appcast.xml; do
+for artifact in "${ARTIFACTS[@]}"; do
   index="$(/usr/bin/plutil -extract artifacts raw -o - "$PLIST")"
   /usr/bin/plutil -insert "artifacts.$index" -dictionary "$PLIST"
   /usr/bin/plutil -insert "artifacts.$index.name" -string "$artifact" "$PLIST"

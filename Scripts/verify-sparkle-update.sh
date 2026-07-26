@@ -80,6 +80,29 @@ fi
 "$SIGN_UPDATE" --verify "${KEY_ARGS[@]}" "$APPCAST" >/dev/null \
   || fail 'Sparkle rejected the signed appcast'
 
+DELTA_COUNT="$(/usr/bin/xmllint \
+  --xpath 'count(//*[local-name()="enclosure"][@*[local-name()="deltaFrom"]])' \
+  "$APPCAST" 2>/dev/null || true)"
+[[ "$DELTA_COUNT" =~ ^[0-9]+(\.0*)?$ ]] || fail 'appcast has an invalid delta count'
+for ((delta_index = 1; delta_index <= ${DELTA_COUNT%.*}; delta_index++)); do
+  DELTA_NODE="(//*[local-name()=\"enclosure\"][@*[local-name()=\"deltaFrom\"]])[$delta_index]"
+  DELTA_URL="$(xml_value "$DELTA_NODE/@url")"
+  DELTA_LENGTH="$(xml_value "$DELTA_NODE/@length")"
+  DELTA_SIGNATURE="$(xml_value "$DELTA_NODE/@*[local-name()=\"edSignature\"]")"
+  DELTA_FROM="$(xml_value "$DELTA_NODE/@*[local-name()=\"deltaFrom\"]")"
+  DELTA_NAME="${DELTA_URL#"$DOWNLOAD_PREFIX"}"
+  [[ "$DELTA_URL" == "$DOWNLOAD_PREFIX$DELTA_NAME" ]] || fail 'delta URL has an unexpected origin'
+  [[ "$DELTA_NAME" != */* && "$DELTA_NAME" =~ ^[A-Za-z0-9._-]+\.delta$ ]] \
+    || fail 'delta URL has an unsafe artifact name'
+  DELTA="$UPDATES/$DELTA_NAME"
+  [[ -f "$DELTA" ]] || fail "missing delta $DELTA"
+  [[ "$DELTA_LENGTH" == "$(/usr/bin/stat -f%z "$DELTA")" ]] || fail "delta length mismatch: $DELTA_NAME"
+  [[ "$DELTA_FROM" =~ ^[1-9][0-9]*$ ]] || fail "invalid delta source build: $DELTA_NAME"
+  [[ "$DELTA_SIGNATURE" =~ ^[A-Za-z0-9+/=]{40,}$ ]] || fail "delta signature is missing: $DELTA_NAME"
+  "$SIGN_UPDATE" --verify "${KEY_ARGS[@]}" "$DELTA" "$DELTA_SIGNATURE" >/dev/null \
+    || fail "Sparkle rejected the delta signature: $DELTA_NAME"
+done
+
 EXTRACTED="$(/usr/bin/mktemp -d -t relief-update.XXXXXX)"
 trap '/bin/rm -rf "$EXTRACTED"' EXIT
 /usr/bin/ditto -x -k "$ARCHIVE" "$EXTRACTED"

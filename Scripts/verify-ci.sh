@@ -15,6 +15,9 @@ FINAL_APPCAST_LINE="$(/usr/bin/grep -nFx '"$ROOT_DIR/Scripts/generate-appcast.sh
 FINAL_MANIFEST_LINE="$(/usr/bin/grep -nFx '"$ROOT_DIR/Scripts/create-release-manifest.sh"' Scripts/release.sh | /usr/bin/cut -d: -f1)"
 [[ -n "$FINAL_NOTARY_LINE" && -n "$FINAL_APPCAST_LINE" && -n "$FINAL_MANIFEST_LINE" ]]
 (( FINAL_NOTARY_LINE < FINAL_APPCAST_LINE && FINAL_APPCAST_LINE < FINAL_MANIFEST_LINE ))
+/usr/bin/grep -Fq 'relief_appcast_delta_artifacts "$UPDATES/appcast.xml"' Scripts/create-release-manifest.sh
+/usr/bin/grep -Fq 'dist/updates/*.delta' .github/workflows/release.yml
+/usr/bin/grep -Fq 'Sparkle rejected the delta signature' Scripts/verify-sparkle-update.sh
 
 /usr/bin/plutil -lint Packaging/*.plist Packaging/*.entitlements Resources/PrivacyInfo.xcprivacy
 /usr/bin/swift test

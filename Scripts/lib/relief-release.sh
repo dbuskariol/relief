@@ -32,6 +32,26 @@ relief_json_value() {
   /usr/bin/plutil -extract "$1" raw -o - "$2" 2>/dev/null || true
 }
 
+relief_appcast_delta_artifacts() {
+  local appcast="$1"
+  local download_prefix="https://github.com/$RELIEF_EXPECTED_GITHUB_REPOSITORY/releases/latest/download/"
+  local attributes line url artifact
+  [[ -f "$appcast" ]] || relief_fail "missing appcast: $appcast"
+  attributes="$(/usr/bin/xmllint \
+    --xpath '//*[local-name()="enclosure"][@*[local-name()="deltaFrom"]]/@url' \
+    "$appcast" 2>/dev/null || true)"
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    url="$(/usr/bin/sed -E 's/^[[:space:]]*url="([^"]+)"[[:space:]]*$/\1/' <<<"$line")"
+    [[ "$url" == "$download_prefix"* ]] \
+      || relief_fail "unexpected Sparkle delta URL: $url"
+    artifact="${url#"$download_prefix"}"
+    [[ "$artifact" != */* && "$artifact" =~ ^[A-Za-z0-9._-]+\.delta$ ]] \
+      || relief_fail "unsafe Sparkle delta artifact name: $artifact"
+    printf '%s\n' "$artifact"
+  done <<<"$attributes"
+}
+
 relief_find_developer_id_identity() {
   /usr/bin/security find-identity -v -p codesigning 2>/dev/null \
     | /usr/bin/awk -F\" '/Developer ID Application/ { print $2; exit }'

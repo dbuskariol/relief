@@ -59,6 +59,21 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Hydrate signed update history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist/updates
+          if gh release view --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null 2>&1; then
+            gh release download \
+              --repo "$GITHUB_REPOSITORY" \
+              --dir dist/updates \
+              --pattern 'Relief-*.zip' \
+              --pattern 'Relief-*.md' \
+              --pattern 'appcast.xml' \
+              --pattern '*.delta'
+          fi
+
       - name: Build, notarize, and verify release
         env:
           RELIEF_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
@@ -86,13 +101,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            dist/updates/appcast.xml \
-            dist/updates/Relief-*.dmg \
-            dist/updates/Relief-*.zip \
-            dist/updates/Relief-*.md \
-            dist/updates/release.json \
-            dist/updates/SHA256SUMS \
+          shopt -s nullglob
+          release_assets=(
+            dist/updates/appcast.xml
+            dist/updates/Relief-*.dmg
+            dist/updates/Relief-*.zip
+            dist/updates/Relief-*.md
+            dist/updates/*.delta
+            dist/updates/release.json
+            dist/updates/SHA256SUMS
+          )
+          gh release create "$GITHUB_REF_NAME" "${release_assets[@]}" \
             --title "Relief ${GITHUB_REF_NAME#v}" \
             --notes-file Documentation/RELEASE_NOTES.md \
             --verify-tag \
