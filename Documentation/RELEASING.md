@@ -7,7 +7,8 @@ Relief uses the same fail-closed distribution shape as Reccy and Delta: a univer
 - a `Developer ID Application` identity;
 - the intended Apple development team;
 - a product-specific Sparkle Ed25519 key whose public half is embedded in `Packaging/Relief.app.plist`;
-- an Apple notary Keychain profile, or App Store Connect API-key variables;
+- the team-wide `Reccy Notary` Keychain profile already used by Reccy and
+  Delta, or App Store Connect API-key variables;
 - a clean worktree on the exact `v<MARKETING_VERSION>` tag for finalization.
 
 Never commit a Sparkle private key, App Store Connect key, Developer ID export, notary credential, or Keychain dump.
@@ -33,12 +34,17 @@ The rehearsal requires a real Developer ID identity and product-specific Sparkle
 ## Finalization
 
 ```sh
-RELIEF_NOTARY_KEYCHAIN_PROFILE="Relief Notary" \
-RELIEF_DEVELOPMENT_TEAM="<TEAMID>" \
+RELIEF_NOTARY_KEYCHAIN_PROFILE="Reccy Notary" \
+RELIEF_DEVELOPMENT_TEAM="BJCVJ5G7MJ" \
 RELIEF_SPARKLE_KEY_ACCOUNT="relief-ed25519" \
-RELIEF_RELEASE_TAG="v0.1.0" \
+RELIEF_RELEASE_TAG="v<MARKETING_VERSION>" \
 Scripts/release.sh finalize
 ```
+
+The notarization profile is intentionally shared across the three products:
+Apple notarization authenticates the developer team, while Relief retains its
+own bundle identifier, Developer ID signature, Sparkle key, appcast, and release
+artifacts.
 
 Finalization:
 
