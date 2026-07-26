@@ -227,6 +227,7 @@ private struct BreadcrumbView: View {
 private struct FileListView: View {
     @Environment(ReliefAppModel.self) private var model
     var entries: [FileEntry]
+    @State private var hoveredEntryID: UUID?
 
     var body: some View {
         @Bindable var model = model
@@ -266,6 +267,13 @@ private struct FileListView: View {
                             model.open(entry)
                         }
                     }
+                    .onHover { isHovering in
+                        if isHovering {
+                            hoveredEntryID = entry.id
+                        } else if hoveredEntryID == entry.id {
+                            hoveredEntryID = nil
+                        }
+                    }
                     .contextMenu {
                         if entry.isDirectory {
                             Button("Open in Relief") { model.navigate(to: entry) }
@@ -277,7 +285,10 @@ private struct FileListView: View {
                             Button("Add to Cleanup") { model.cleanupSelection.insert(entry.id) }
                         }
                     }
-                    .reliefTooltip(entryTooltip(entry))
+                    .reliefTooltip(
+                        entryTooltip(entry),
+                        isEnabled: hoveredEntryID == entry.id
+                    )
                 }
                 .width(min: 240, ideal: 410)
                 TableColumn("Size") { entry in

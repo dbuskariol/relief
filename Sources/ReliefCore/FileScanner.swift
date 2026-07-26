@@ -309,7 +309,7 @@ public struct FileScanner: Sendable {
                 continue
             }
 
-            if result[index].path.localizedStandardCompare(result[canonicalIndex].path) == .orderedAscending {
+            if result[index].path < result[canonicalIndex].path {
                 result[index].allocatedSize = max(
                     result[index].allocatedSize,
                     result[canonicalIndex].allocatedSize
@@ -330,57 +330,128 @@ public struct FileScanner: Sendable {
         logicalTotal: Int64,
         allocatedTotal: Int64
     ) throws -> [FileEntry] {
+        struct CategoryBytes {
+            var folder: Int64 = 0
+            var application: Int64 = 0
+            var archive: Int64 = 0
+            var audio: Int64 = 0
+            var code: Int64 = 0
+            var document: Int64 = 0
+            var image: Int64 = 0
+            var movie: Int64 = 0
+            var system: Int64 = 0
+            var other: Int64 = 0
+
+            mutating func add(_ bytes: Int64, to category: FileCategory) {
+                switch category {
+                case .folder: folder += bytes
+                case .application: application += bytes
+                case .archive: archive += bytes
+                case .audio: audio += bytes
+                case .code: code += bytes
+                case .document: document += bytes
+                case .image: image += bytes
+                case .movie: movie += bytes
+                case .system: system += bytes
+                case .other: other += bytes
+                }
+            }
+
+            mutating func merge(_ other: CategoryBytes) {
+                folder += other.folder
+                application += other.application
+                archive += other.archive
+                audio += other.audio
+                code += other.code
+                document += other.document
+                image += other.image
+                movie += other.movie
+                system += other.system
+                self.other += other.other
+            }
+
+            func value(for category: FileCategory) -> Int64 {
+                switch category {
+                case .folder: folder
+                case .application: application
+                case .archive: archive
+                case .audio: audio
+                case .code: code
+                case .document: document
+                case .image: image
+                case .movie: movie
+                case .system: system
+                case .other: other
+                }
+            }
+        }
+
         struct Aggregate {
             var logical: Int64 = 0
             var allocated: Int64 = 0
             var files: Int = 0
-            var bytesByCategory: [FileCategory: Int64] = [:]
+            var bytesByCategory = CategoryBytes()
+        }
+
+        struct DirectoryWork {
+            var index: Int
+            var depth: Int
         }
 
         func dominantCategory(in aggregate: Aggregate) -> FileCategory? {
-            aggregate.bytesByCategory.max(by: { left, right in
-                if left.value != right.value {
-                    return left.value < right.value
+            var best: (category: FileCategory, bytes: Int64)?
+            for category in FileCategory.allCases {
+                let bytes = aggregate.bytesByCategory.value(for: category)
+                guard bytes > 0 else { continue }
+                if let current = best {
+                    if bytes > current.bytes
+                        || (bytes == current.bytes && category.rawValue < current.category.rawValue) {
+                        best = (category, bytes)
+                    }
+                } else {
+                    best = (category, bytes)
                 }
-                return left.key.rawValue > right.key.rawValue
-            })?.key
+            }
+            return best?.category
         }
 
         var aggregateByPath: [String: Aggregate] = [:]
-        let directories = rawEntries.filter(\.isDirectory)
-        aggregateByPath.reserveCapacity(directories.count + 1)
+        var directories: [DirectoryWork] = []
+        directories.reserveCapacity(max(rawEntries.count / 8, 1))
         aggregateByPath[root.path] = Aggregate()
-        for (index, entry) in rawEntries.enumerated() where !entry.isDirectory {
+        for (index, entry) in rawEntries.enumerated() {
             if index.isMultiple(of: 4_096) {
                 try Task.checkCancellation()
+            }
+            if entry.isDirectory {
+                directories.append(DirectoryWork(index: index, depth: pathDepth(entry.path)))
+                continue
             }
             let parent = entry.parentPath
             var aggregate = aggregateByPath[parent, default: Aggregate()]
             aggregate.logical += entry.logicalSize
             aggregate.allocated += entry.allocatedSize
             aggregate.files += 1
-            aggregate.bytesByCategory[entry.category, default: 0] += entry.allocatedSize
+            aggregate.bytesByCategory.add(entry.allocatedSize, to: entry.category)
             aggregateByPath[parent] = aggregate
         }
 
         // Fold each directory into its parent once, deepest first. This avoids
         // the old O(files × path depth) ancestor walk on very large scans.
-        for (index, directory) in directories
-            .sorted(by: { pathDepth($0.path) > pathDepth($1.path) })
-            .enumerated() {
-            if index.isMultiple(of: 2_048) {
+        directories.sort { $0.depth > $1.depth }
+        for (offset, directory) in directories.enumerated() {
+            if offset.isMultiple(of: 2_048) {
                 try Task.checkCancellation()
             }
-            let aggregate = aggregateByPath[directory.path, default: Aggregate()]
-            let parent = directory.parentPath
+            let entry = rawEntries[directory.index]
+            let aggregate = aggregateByPath[entry.path, default: Aggregate()]
+            let parent = entry.parentPath
             guard Self.isWithinRoot(parent, rootPath: root.path) else { continue }
             var parentAggregate = aggregateByPath[parent, default: Aggregate()]
             parentAggregate.logical += aggregate.logical
             parentAggregate.allocated += aggregate.allocated
             parentAggregate.files += aggregate.files
-            for (category, bytes) in aggregate.bytesByCategory {
-                parentAggregate.bytesByCategory[category, default: 0] += bytes
-            }
+            parentAggregate.bytesByCategory.merge(aggregate.bytesByCategory)
             aggregateByPath[parent] = parentAggregate
         }
 

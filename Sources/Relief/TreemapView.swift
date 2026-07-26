@@ -80,7 +80,10 @@ struct TreemapView: View {
                                     onOpen(cell.entry)
                                 }
                             }
-                            .reliefTooltip(tooltip(for: cell.entry))
+                            .reliefTooltip(
+                                tooltip(for: cell.entry),
+                                isEnabled: hoveredID == cell.entry.id
+                            )
                             .accessibilityLabel(
                                 "\(cell.entry.name), \(ByteCountFormatter.relief.string(fromByteCount: cell.entry.effectiveSize))"
                             )

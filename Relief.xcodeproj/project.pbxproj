@@ -14,6 +14,7 @@
 		2FC01446C1E439D443E9C955 /* ReliefCore in Frameworks */ = {isa = PBXBuildFile; productRef = D0D3579F6098DD5AD91AC34C /* ReliefCore */; };
 		382B406488BFB39B9D829E04 /* CleanupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A2097412E9180470FA03200 /* CleanupView.swift */; };
 		3B1F0A74A8F5B74B87306BF0 /* InsightsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B1DD2B508602D13B64314AA /* InsightsView.swift */; };
+		3E7BB31A5ED922CE4D79494A /* ReliefTooltip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 159DED7723725D5B7017998C /* ReliefTooltip.swift */; };
 		451E71A248459D1F22E6F1CD /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BBF8638E3F54AE5E2594660 /* DashboardView.swift */; };
 		515A47F2A995BFFD960D1503 /* ScanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E1C59B3EF40EB421C2CF27C /* ScanView.swift */; };
 		5BDD45361D004704B099495B /* ReliefCore in Frameworks */ = {isa = PBXBuildFile; productRef = 2F228D944264AF98148E98D7 /* ReliefCore */; };
@@ -72,6 +73,7 @@
 		038F105DB3AD2A5890DF8E81 /* ReliefCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReliefCoreTests.swift; sourceTree = "<group>"; };
 		0554C8A946FCE003A93A6B06 /* relief */ = {isa = PBXFileReference; lastKnownFileType = folder; name = relief; path = .; sourceTree = SOURCE_ROOT; };
 		104F82C2B2DD2A80E14A2033 /* Relief.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Relief.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		159DED7723725D5B7017998C /* ReliefTooltip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReliefTooltip.swift; sourceTree = "<group>"; };
 		1BF98DB2253B0F8E264DB44E /* ReliefCoreTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ReliefCoreTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		2AA6CCE30ED552417B1A4857 /* TreemapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TreemapView.swift; sourceTree = "<group>"; };
 		31F8C9ED04BE2FEC0CCBF464 /* ReliefAppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReliefAppModel.swift; sourceTree = "<group>"; };
@@ -150,6 +152,7 @@
 				6B1DD2B508602D13B64314AA /* InsightsView.swift */,
 				E2A22B5E7D80AD3E9A6B23C8 /* ReliefApp.swift */,
 				31F8C9ED04BE2FEC0CCBF464 /* ReliefAppModel.swift */,
+				159DED7723725D5B7017998C /* ReliefTooltip.swift */,
 				3E1C59B3EF40EB421C2CF27C /* ScanView.swift */,
 				BCBE4497E294D86922E375FF /* SettingsView.swift */,
 				3C7A679FA5DB27FE2F432BAE /* SoftwareUpdateController.swift */,
@@ -382,6 +385,7 @@
 				3B1F0A74A8F5B74B87306BF0 /* InsightsView.swift in Sources */,
 				C476069A9B8AA3E58F9C9892 /* ReliefApp.swift in Sources */,
 				6232A5989DF70098E026B71B /* ReliefAppModel.swift in Sources */,
+				3E7BB31A5ED922CE4D79494A /* ReliefTooltip.swift in Sources */,
 				515A47F2A995BFFD960D1503 /* ScanView.swift in Sources */,
 				014AC4E0C87F7642CD6A9771 /* SettingsView.swift in Sources */,
 				E430FC09B3D6ED3E43E18A10 /* SoftwareUpdateController.swift in Sources */,

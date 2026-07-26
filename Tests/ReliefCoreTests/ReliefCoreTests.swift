@@ -373,6 +373,12 @@ struct ScanAnalyzerTests {
         #expect(analyzer.search(
             "",
             in: snapshot,
+            category: .movie,
+            limit: 2
+        ).map(\.name) == ["Archive.mov", "Launch.mp4"])
+        #expect(analyzer.search(
+            "",
+            in: snapshot,
             category: .archive,
             scopePath: "\(snapshot.rootPath)/Downloads"
         ).count == 2)

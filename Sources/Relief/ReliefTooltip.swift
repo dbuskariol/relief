@@ -4,12 +4,13 @@ import SwiftUI
 private struct ReliefTooltipModifier: ViewModifier {
     @AppStorage("interface.show-tooltips") private var showsTooltips = true
     let text: String
+    let isEnabled: Bool
 
     func body(content: Content) -> some View {
         content
             .accessibilityHint(Text(text))
             .background {
-                if showsTooltips {
+                if showsTooltips, isEnabled {
                     ReliefTooltipAnchor(text: text)
                 }
             }
@@ -17,8 +18,8 @@ private struct ReliefTooltipModifier: ViewModifier {
 }
 
 extension View {
-    func reliefTooltip(_ text: String) -> some View {
-        modifier(ReliefTooltipModifier(text: text))
+    func reliefTooltip(_ text: String, isEnabled: Bool = true) -> some View {
+        modifier(ReliefTooltipModifier(text: text, isEnabled: isEnabled))
     }
 
     func reliefAccessibleControl(_ label: String, help: String? = nil) -> some View {

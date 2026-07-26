@@ -120,7 +120,22 @@ public struct FileEntry: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var parentPath: String {
-        URL(fileURLWithPath: path).deletingLastPathComponent().path
+        guard path.count > 1 else { return path }
+        var end = path.endIndex
+        while end > path.startIndex {
+            let previous = path.index(before: end)
+            guard path[previous] == "/" else { break }
+            end = previous
+        }
+        guard end > path.startIndex,
+              let separator = path[..<end].lastIndex(of: "/")
+        else {
+            return "/"
+        }
+        if separator == path.startIndex {
+            return "/"
+        }
+        return String(path[..<separator])
     }
 
     public var effectiveSize: Int64 {
@@ -132,6 +147,13 @@ public struct FileEntry: Codable, Hashable, Identifiable, Sendable {
         let standardizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
         return standardizedPath == standardizedRoot
             || standardizedPath.hasPrefix(standardizedRoot.hasSuffix("/") ? standardizedRoot : standardizedRoot + "/")
+    }
+
+    func isDescendantOfStandardizedPath(_ root: String) -> Bool {
+        if root == "/" {
+            return path.hasPrefix("/")
+        }
+        return path == root || path.hasPrefix(root + "/")
     }
 }
 

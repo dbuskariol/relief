@@ -22,23 +22,41 @@ public struct ScanAnalyzer: Sendable {
         let terms = query
             .split(whereSeparator: \.isWhitespace)
             .map { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current) }
-        let matches = snapshot.entries.lazy
-            .filter { entry in
-                guard Self.isEntry(entry, inside: scopePath) else { return false }
-                guard entry.path != scopePath else { return false }
-                guard entry.effectiveSize >= minimumSize else { return false }
-                guard category == nil || entry.category == category else { return false }
-                if let activityPeriod {
-                    guard activityPeriod.contains(entry.modifiedAt ?? snapshot.finishedAt, now: now) else {
-                        return false
-                    }
-                }
-                guard !terms.isEmpty else { return true }
-                let haystack = entry.path.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-                return terms.allSatisfy(haystack.contains)
+        guard limit > 0 else { return [] }
+        let trimThreshold = limit <= Int.max / 2 ? limit * 2 : Int.max
+        var matches: [FileEntry] = []
+        matches.reserveCapacity(min(trimThreshold, snapshot.entries.count))
+        for entry in snapshot.entries {
+            guard Self.isEntry(entry, inside: scopePath) else { continue }
+            guard entry.path != scopePath else { continue }
+            guard entry.effectiveSize >= minimumSize else { continue }
+            guard category == nil || entry.category == category else { continue }
+            if let activityPeriod,
+               !activityPeriod.contains(entry.modifiedAt ?? snapshot.finishedAt, now: now) {
+                continue
             }
-            .sorted(by: Self.sizeThenName)
-        return Array(matches.prefix(limit))
+            if !terms.isEmpty {
+                let haystack = entry.path.folding(
+                    options: [.caseInsensitive, .diacriticInsensitive],
+                    locale: .current
+                )
+                guard terms.allSatisfy(haystack.contains) else { continue }
+            }
+            matches.append(entry)
+
+            // Keep memory bounded while retaining the deterministically best
+            // results. This avoids sorting every match in multi-million-entry
+            // scans when the UI can display only a bounded result set.
+            if matches.count == trimThreshold {
+                matches.sort(by: Self.sizeThenName)
+                matches.removeSubrange(limit...)
+            }
+        }
+        matches.sort(by: Self.sizeThenName)
+        if matches.count > limit {
+            matches.removeSubrange(limit...)
+        }
+        return matches
     }
 
     public func categorySummaries(
@@ -98,11 +116,15 @@ public struct ScanAnalyzer: Sendable {
         if lhs.effectiveSize != rhs.effectiveSize {
             return lhs.effectiveSize > rhs.effectiveSize
         }
-        return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        let nameOrder = lhs.name.localizedStandardCompare(rhs.name)
+        if nameOrder != .orderedSame {
+            return nameOrder == .orderedAscending
+        }
+        return lhs.path < rhs.path
     }
 
     private static func isEntry(_ entry: FileEntry, inside scopePath: String?) -> Bool {
         guard let scopePath else { return true }
-        return entry.isDescendant(of: scopePath)
+        return entry.isDescendantOfStandardizedPath(scopePath)
     }
 }
