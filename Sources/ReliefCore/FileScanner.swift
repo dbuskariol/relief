@@ -67,6 +67,8 @@ public struct FileScanner: Sendable {
         rawEntries.reserveCapacity(64_000)
         var logicalTotal: Int64 = 0
         var allocatedTotal: Int64 = 0
+        var allocatedResourceIdentifiers: Set<String> = []
+        allocatedResourceIdentifiers.reserveCapacity(64_000)
         var lastProgressAt = ContinuousClock.now
         let clock = ContinuousClock()
 
@@ -97,7 +99,16 @@ public struct FileScanner: Sendable {
                 let directory = values.isDirectory == true
                 let package = values.isPackage == true
                 let logicalSize = directory ? 0 : Int64(values.fileSize ?? 0)
-                let allocatedSize = directory ? 0 : Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
+                let resourceIdentifier = values.fileResourceIdentifier.map { String(describing: $0) }
+                let rawAllocatedSize = directory ? 0 : Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
+                let allocatedSize: Int64
+                if let resourceIdentifier, !directory {
+                    allocatedSize = allocatedResourceIdentifiers.insert(resourceIdentifier).inserted
+                        ? rawAllocatedSize
+                        : 0
+                } else {
+                    allocatedSize = rawAllocatedSize
+                }
                 let entry = FileEntry(
                     path: path,
                     name: standardizedURL.lastPathComponent,
@@ -116,7 +127,7 @@ public struct FileScanner: Sendable {
                         isPackage: package
                     ),
                     contentType: values.contentType?.identifier,
-                    resourceIdentifier: values.fileResourceIdentifier.map { String(describing: $0) }
+                    resourceIdentifier: resourceIdentifier
                 )
                 rawEntries.append(entry)
                 logicalTotal += logicalSize

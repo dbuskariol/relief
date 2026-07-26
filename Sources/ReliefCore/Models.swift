@@ -121,7 +121,7 @@ public struct FileEntry: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var effectiveSize: Int64 {
-        allocatedSize > 0 ? allocatedSize : logicalSize
+        allocatedSize
     }
 
     public func isDescendant(of root: String) -> Bool {
@@ -152,7 +152,7 @@ public struct ScanOptions: Codable, Hashable, Sendable {
 
     public init(
         includeHidden: Bool = true,
-        scanPackageContents: Bool = false,
+        scanPackageContents: Bool = true,
         stayOnVolume: Bool = true,
         excludedNames: Set<String> = [".Trash", ".Trashes", ".Spotlight-V100", ".fseventsd"],
         excludedPathPrefixes: [String] = []
@@ -547,4 +547,3 @@ public struct CleanupRun: Codable, Hashable, Identifiable, Sendable {
         self.messages = messages
     }
 }
-

@@ -7,7 +7,7 @@ struct SettingsView: View {
     @Environment(SoftwareUpdateController.self) private var softwareUpdates
     @AppStorage("showsMenuBarExtra") private var showsMenuBarExtra = true
     @AppStorage("scanIncludesHidden") private var scanIncludesHidden = true
-    @AppStorage("scanPackages") private var scanPackages = false
+    @AppStorage("scanPackages") private var scanPackages = true
     @AppStorage("confirmsTrashMoves") private var confirmsTrashMoves = true
 
     var body: some View {

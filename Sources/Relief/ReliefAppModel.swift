@@ -214,7 +214,20 @@ final class ReliefAppModel {
                 }
             }
             do {
-                let snapshot = try await scanner.scan(root: url) { progress in
+                let defaults = UserDefaults.standard
+                let includesHidden = defaults.object(forKey: "scanIncludesHidden") == nil
+                    ? true
+                    : defaults.bool(forKey: "scanIncludesHidden")
+                let scansPackages = defaults.object(forKey: "scanPackages") == nil
+                    ? true
+                    : defaults.bool(forKey: "scanPackages")
+                let snapshot = try await scanner.scan(
+                    root: url,
+                    options: ScanOptions(
+                        includeHidden: includesHidden,
+                        scanPackageContents: scansPackages
+                    )
+                ) { progress in
                     await MainActor.run {
                         self.scanProgress = progress
                     }

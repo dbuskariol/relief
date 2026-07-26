@@ -1,0 +1,26 @@
+# Relief Security and Privacy
+
+## Data handling
+
+Relief processes file metadata and, only for explicit duplicate analysis, local file contents. It does not upload file names, paths, metadata, hashes, file contents, scan snapshots, cleanup rules, history, diagnostics, or preferences.
+
+The only intended network path is the signed Sparkle update feed.
+
+## Filesystem access
+
+Interactive access begins with a native open panel. Scheduled roots use security-scoped bookmarks created from user-selected folders. Full Disk Access is optional and managed by macOS; Relief cannot grant it.
+
+The app is intentionally not sandboxed because a disk inventory utility must enumerate user-approved volumes and macOS-protected locations when the user separately grants Full Disk Access. Relief has no root helper or privilege-escalation path.
+
+## Cleanup
+
+Relief never permanently deletes files and never empties Trash. Cleanup is restricted by selected roots, protected-path denial, regular-file checks, current metadata validation, and run caps. Review-only rules are the default.
+
+## Secrets
+
+Relief does not need an application credential for ordinary use. Release credentials belong in Keychain or CI secrets and must never enter the repository or logs.
+
+## Reporting
+
+Report a security issue privately to the repository owner. Do not include sensitive file paths, scan snapshots, credentials, or private file contents in a public issue.
+

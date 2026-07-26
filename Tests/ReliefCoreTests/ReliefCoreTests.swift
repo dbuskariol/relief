@@ -44,6 +44,24 @@ struct FileScannerTests {
         #expect(!snapshot.entries.contains { $0.path.hasPrefix(ignored.path) })
         #expect(!snapshot.entries.contains { $0.path.hasPrefix(excluded.path) })
     }
+
+    @Test("Hard links only consume allocated space once")
+    func hardLinks() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("original.bin")
+        let linked = root.appendingPathComponent("linked.bin")
+        try Data(repeating: 3, count: 65_536).write(to: original)
+        try FileManager.default.linkItem(at: original, to: linked)
+
+        let snapshot = try await FileScanner().scan(root: root)
+        let files = snapshot.entries.filter { !$0.isDirectory }
+
+        #expect(files.count == 2)
+        #expect(files.reduce(0) { $0 + $1.logicalSize } == 131_072)
+        #expect(files.filter { $0.allocatedSize > 0 }.count == 1)
+        #expect(files.reduce(0) { $0 + $1.allocatedSize } == snapshot.totalSize)
+    }
 }
 
 @Suite("Snapshot persistence")
