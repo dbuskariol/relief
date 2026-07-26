@@ -312,6 +312,15 @@ struct SnapshotStoreTests {
         #expect(saved.storageBytes > 0)
         #expect(summaries.map(\.id) == [snapshot.id])
 
+        try FileManager.default.removeItem(
+            at: directory
+                .appendingPathComponent(snapshot.id.uuidString)
+                .appendingPathExtension("reliefsummary")
+        )
+        let rebuiltSummaries = try await store.summaries()
+        #expect(rebuiltSummaries.first?.availability == .ready)
+        #expect(rebuiltSummaries.first?.totalSize == snapshot.totalSize)
+
         try await store.delete(id: snapshot.id)
         #expect(try await store.summaries().isEmpty)
     }
@@ -322,11 +331,12 @@ struct SnapshotStoreTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = SnapshotStore(directory: directory, legacyMigrationByteLimit: 1)
         let snapshot = ScanSnapshot.demo()
-        _ = try await store.save(snapshot)
-        try FileManager.default.removeItem(
-            at: directory
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        try encoder.encode(snapshot).write(
+            to: directory
                 .appendingPathComponent(snapshot.id.uuidString)
-                .appendingPathExtension("reliefsummary")
+                .appendingPathExtension("reliefscan")
         )
 
         let summaries = try await store.summaries()
@@ -335,6 +345,42 @@ struct SnapshotStoreTests {
         await #expect(throws: ReliefError.self) {
             try await store.load(id: snapshot.id)
         }
+    }
+
+    @Test("Streamed snapshots round-trip across multiple bounded chunks")
+    func multiChunkSnapshot() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SnapshotStore(directory: directory)
+        let root = "/Users/test"
+        let files = (0..<8_300).map { index in
+            FileEntry(
+                path: "\(root)/File-\(index).bin",
+                logicalSize: Int64(index + 1),
+                allocatedSize: Int64(index + 1),
+                descendantFileCount: 1,
+                category: .other
+            )
+        }
+        let total = files.reduce(Int64(0)) { $0 + $1.effectiveSize }
+        let rootEntry = FileEntry(
+            path: root,
+            isDirectory: true,
+            logicalSize: total,
+            allocatedSize: total,
+            descendantFileCount: files.count,
+            category: .other
+        )
+        let snapshot = ScanSnapshot(
+            rootPath: root,
+            startedAt: .now,
+            finishedAt: .now,
+            options: ScanOptions(),
+            entries: [rootEntry] + files
+        )
+
+        _ = try await store.save(snapshot)
+        #expect(try await store.load(id: snapshot.id) == snapshot)
     }
 
     @Test("Rules and cleanup history persist atomically")

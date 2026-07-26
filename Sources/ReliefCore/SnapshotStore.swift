@@ -1,6 +1,50 @@
 import Foundation
 
 public actor SnapshotStore {
+    private struct ArchiveHeader: Codable {
+        var version: Int
+        var id: UUID
+        var rootPath: String
+        var volumeName: String?
+        var startedAt: Date
+        var finishedAt: Date
+        var options: ScanOptions
+        var issues: [ScanIssue]
+        var entryCount: Int
+        var summary: ScanSummary
+
+        init(snapshot: ScanSnapshot) {
+            version = 2
+            id = snapshot.id
+            rootPath = snapshot.rootPath
+            volumeName = snapshot.volumeName
+            startedAt = snapshot.startedAt
+            finishedAt = snapshot.finishedAt
+            options = snapshot.options
+            issues = snapshot.issues
+            entryCount = snapshot.entries.count
+            summary = snapshot.summary()
+        }
+
+        func snapshot(entries: [FileEntry]) -> ScanSnapshot {
+            ScanSnapshot(
+                id: id,
+                rootPath: rootPath,
+                volumeName: volumeName,
+                startedAt: startedAt,
+                finishedAt: finishedAt,
+                options: options,
+                entries: entries,
+                issues: issues
+            )
+        }
+    }
+
+    private static let archiveMagic = Data("RELIEF02".utf8)
+    private static let entryChunkSize = 4_096
+    private static let maximumHeaderBytes = 64 * 1_024 * 1_024
+    private static let maximumChunkBytes = 128 * 1_024 * 1_024
+
     private let directory: URL
     private let encoder: PropertyListEncoder
     private let decoder = PropertyListDecoder()
@@ -24,10 +68,56 @@ public actor SnapshotStore {
     @discardableResult
     public func save(_ snapshot: ScanSnapshot) throws -> ScanSummary {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let data = try encoder.encode(snapshot)
         let destination = url(for: snapshot.id)
-        try data.write(to: destination, options: [.atomic, .completeFileProtection])
-        let summary = snapshot.summary(storageBytes: Int64(data.count))
+        let temporary = directory
+            .appendingPathComponent(".\(snapshot.id.uuidString)-\(UUID().uuidString)")
+            .appendingPathExtension("relieftmp")
+        guard FileManager.default.createFile(atPath: temporary.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        var shouldRemoveTemporary = true
+        defer {
+            if shouldRemoveTemporary {
+                try? FileManager.default.removeItem(at: temporary)
+            }
+        }
+
+        let handle = try FileHandle(forWritingTo: temporary)
+        do {
+            let headerData = try encoder.encode(ArchiveHeader(snapshot: snapshot))
+            try handle.write(contentsOf: Self.archiveMagic)
+            try handle.write(contentsOf: Self.encodedUInt64(UInt64(headerData.count)))
+            try handle.write(contentsOf: headerData)
+
+            var offset = 0
+            while offset < snapshot.entries.count {
+                try Task.checkCancellation()
+                let end = min(offset + Self.entryChunkSize, snapshot.entries.count)
+                let chunk = Array(snapshot.entries[offset..<end])
+                let chunkData = try encoder.encode(chunk)
+                guard chunkData.count <= Self.maximumChunkBytes else {
+                    throw ReliefError.invalidSnapshot
+                }
+                try handle.write(contentsOf: Self.encodedUInt64(UInt64(chunkData.count)))
+                try handle.write(contentsOf: chunkData)
+                offset = end
+            }
+            try handle.synchronize()
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary)
+        } else {
+            try FileManager.default.moveItem(at: temporary, to: destination)
+        }
+        shouldRemoveTemporary = false
+
+        let storageBytes = try fileSize(at: destination)
+        let summary = snapshot.summary(storageBytes: storageBytes)
         try encoder.encode(summary).write(
             to: summaryURL(for: snapshot.id),
             options: [.atomic, .completeFileProtection]
@@ -37,6 +127,13 @@ public actor SnapshotStore {
 
     public func load(id: UUID) throws -> ScanSnapshot {
         let scanURL = url(for: id)
+        if try isCurrentArchive(at: scanURL) {
+            let snapshot = try loadCurrentArchive(at: scanURL)
+            guard snapshot.id == id, snapshot.rootEntry != nil else {
+                throw ReliefError.invalidSnapshot
+            }
+            return snapshot
+        }
         if !FileManager.default.fileExists(atPath: summaryURL(for: id).path),
            try fileSize(at: scanURL) > legacyMigrationByteLimit {
             throw ReliefError.snapshotRequiresRescan
@@ -69,6 +166,17 @@ public actor SnapshotStore {
                var summary = try? decoder.decode(ScanSummary.self, from: data),
                summary.id == id {
                 summary.storageBytes = storageBytes
+                summaries.append(summary)
+                continue
+            }
+
+            if (try? isCurrentArchive(at: url)) == true,
+               var summary = try? readCurrentArchiveHeader(at: url).summary {
+                summary.storageBytes = storageBytes
+                try? encoder.encode(summary).write(
+                    to: companionURL,
+                    options: [.atomic, .completeFileProtection]
+                )
                 summaries.append(summary)
                 continue
             }
@@ -126,6 +234,81 @@ public actor SnapshotStore {
 
     private func fileSize(at url: URL) throws -> Int64 {
         Int64(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+    }
+
+    private func isCurrentArchive(at url: URL) throws -> Bool {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        return try handle.read(upToCount: Self.archiveMagic.count) == Self.archiveMagic
+    }
+
+    private func readCurrentArchiveHeader(at url: URL) throws -> ArchiveHeader {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        return try readCurrentArchiveHeader(from: handle)
+    }
+
+    private func readCurrentArchiveHeader(from handle: FileHandle) throws -> ArchiveHeader {
+        guard try handle.read(upToCount: Self.archiveMagic.count) == Self.archiveMagic else {
+            throw ReliefError.invalidSnapshot
+        }
+        let headerLength = try readLength(from: handle, maximum: Self.maximumHeaderBytes)
+        guard let data = try handle.read(upToCount: headerLength), data.count == headerLength else {
+            throw ReliefError.invalidSnapshot
+        }
+        let header = try decoder.decode(ArchiveHeader.self, from: data)
+        guard header.version == 2, header.entryCount > 0 else {
+            throw ReliefError.invalidSnapshot
+        }
+        return header
+    }
+
+    private func loadCurrentArchive(at url: URL) throws -> ScanSnapshot {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let header = try readCurrentArchiveHeader(from: handle)
+        var entries: [FileEntry] = []
+        entries.reserveCapacity(header.entryCount)
+
+        while entries.count < header.entryCount {
+            try Task.checkCancellation()
+            let chunkLength = try readLength(from: handle, maximum: Self.maximumChunkBytes)
+            guard let data = try handle.read(upToCount: chunkLength), data.count == chunkLength else {
+                throw ReliefError.invalidSnapshot
+            }
+            let chunk = try decoder.decode([FileEntry].self, from: data)
+            guard !chunk.isEmpty, entries.count + chunk.count <= header.entryCount else {
+                throw ReliefError.invalidSnapshot
+            }
+            entries.append(contentsOf: chunk)
+        }
+        return header.snapshot(entries: entries)
+    }
+
+    private func readLength(from handle: FileHandle, maximum: Int) throws -> Int {
+        guard let data = try handle.read(upToCount: 8),
+              data.count == 8
+        else {
+            throw ReliefError.invalidSnapshot
+        }
+        let value = data.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        guard value > 0, value <= UInt64(maximum), value <= UInt64(Int.max) else {
+            throw ReliefError.invalidSnapshot
+        }
+        return Int(value)
+    }
+
+    private static func encodedUInt64(_ value: UInt64) -> Data {
+        Data([
+            UInt8((value >> 56) & 0xff),
+            UInt8((value >> 48) & 0xff),
+            UInt8((value >> 40) & 0xff),
+            UInt8((value >> 32) & 0xff),
+            UInt8((value >> 24) & 0xff),
+            UInt8((value >> 16) & 0xff),
+            UInt8((value >> 8) & 0xff),
+            UInt8(value & 0xff),
+        ])
     }
 }
 
