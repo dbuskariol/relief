@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(ReliefAppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationSplitView {
@@ -10,7 +11,13 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 210, ideal: 232, max: 270)
         } detail: {
             detail
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(
+                    minWidth: 0,
+                    maxWidth: .infinity,
+                    minHeight: 0,
+                    maxHeight: .infinity,
+                    alignment: .topLeading
+                )
         }
         .navigationSplitViewStyle(.balanced)
         .background(ReliefTheme.background)
@@ -58,6 +65,11 @@ struct ContentView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: model.notice)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                model.refreshSystemAccess()
+            }
+        }
     }
 
     @ViewBuilder
@@ -114,28 +126,6 @@ private struct ReliefSidebar: View {
 
             Spacer(minLength: 12)
 
-            if let snapshot = model.selectedSnapshot {
-                VStack(alignment: .leading, spacing: 7) {
-                    Label("Current scan", systemImage: "internaldrive")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Text(snapshot.displayName)
-                        .font(.caption)
-                        .lineLimit(1)
-                    HStack {
-                        Text(ByteCountFormatter.relief.string(fromByteCount: snapshot.totalSize))
-                        Spacer()
-                        Text("\(snapshot.fileCount.formatted()) files")
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                }
-                .padding(12)
-                .background(ReliefTheme.badge.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
-                .padding(.horizontal, 10)
-                .padding(.bottom, 9)
-            }
-
             Divider()
             sidebarButton(.settings)
                 .padding(.horizontal, 9)
@@ -156,9 +146,14 @@ private struct ReliefSidebar: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if section == .scan, model.isScanning {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel("Scan in progress")
+                    Circle()
+                        .fill(model.isScanPaused ? .orange : .green)
+                        .frame(width: 7, height: 7)
+                        .shadow(
+                            color: (model.isScanPaused ? Color.orange : Color.green).opacity(0.55),
+                            radius: 3
+                        )
+                        .accessibilityLabel(model.isScanPaused ? "Scan paused" : "Scan in progress")
                 }
             }
             .font(.body)

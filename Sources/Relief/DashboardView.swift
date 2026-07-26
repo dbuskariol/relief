@@ -17,6 +17,14 @@ struct DashboardView: View {
                 .buttonStyle(.borderedProminent)
             }
         ) {
+            if !model.fullDiskAccessStatus.hasLikelyFullDiskAccess {
+                SystemAccessNotice(
+                    detail: "Startup-volume scans can otherwise miss protected Mail, Messages, Safari, and application data."
+                ) {
+                    model.showSettings(.permissions)
+                }
+            }
+
             if model.volumes.isEmpty {
                 EmptyWorkspace(
                     symbol: "internaldrive",

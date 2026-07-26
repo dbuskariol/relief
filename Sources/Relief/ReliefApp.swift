@@ -23,6 +23,15 @@ struct ReliefApp: App {
                 .keyboardShortcut("n", modifiers: .command)
             }
             CommandGroup(after: .saveItem) {
+                Button(model.isScanPaused ? "Resume Scan" : "Pause Scan") {
+                    if model.isScanPaused {
+                        model.resumeScan()
+                    } else {
+                        model.pauseScan()
+                    }
+                }
+                .disabled(model.scanLifecycle != .running && model.scanLifecycle != .paused)
+                .keyboardShortcut("p", modifiers: [.command, .shift])
                 Button("Cancel Scan") {
                     model.cancelScan()
                 }
@@ -53,7 +62,9 @@ struct ReliefApp: App {
                 .environment(model)
                 .environment(softwareUpdates)
         } label: {
-            if model.isScanning {
+            if model.isScanPaused {
+                Label("Scan Paused", systemImage: "pause.circle.fill")
+            } else if model.isScanning {
                 Label("Scanning", systemImage: "viewfinder.circle.fill")
             } else {
                 Label("Relief", systemImage: "square.3.layers.3d")
@@ -78,7 +89,7 @@ private struct ReliefMenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Image(systemName: model.isScanning ? "viewfinder.circle.fill" : "square.3.layers.3d")
+                Image(systemName: statusSymbol)
                     .font(.title2)
                     .foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 2) {
@@ -94,9 +105,27 @@ private struct ReliefMenuBarView: View {
             if let progress = model.scanProgress, model.isScanning {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView()
+                        .opacity(model.isScanPaused ? 0.45 : 1)
                     Text("\(progress.itemCount.formatted()) items · \(ByteCountFormatter.relief.string(fromByteCount: progress.totalAllocatedSize))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    HStack {
+                        Button {
+                            if model.isScanPaused {
+                                model.resumeScan()
+                            } else {
+                                model.pauseScan()
+                            }
+                        } label: {
+                            Label(
+                                model.isScanPaused ? "Resume" : "Pause",
+                                systemImage: model.isScanPaused ? "play.fill" : "pause.fill"
+                            )
+                        }
+                        Button("Cancel", role: .destructive) {
+                            model.cancelScan()
+                        }
+                    }
                 }
             } else if let latest = model.summaries.first {
                 HStack {
@@ -136,11 +165,18 @@ private struct ReliefMenuBarView: View {
     }
 
     private var statusText: String {
+        if model.isScanPaused { return "Scan paused" }
+        if model.scanLifecycle == .cancelling { return "Stopping scan" }
         if model.isScanning { return "Scanning \(model.scanProgress?.currentPath ?? "")" }
         if let latest = model.summaries.first {
             return "Last scan \(latest.finishedAt.formatted(.relative(presentation: .named)))"
         }
         return "Ready to scan"
     }
-}
 
+    private var statusSymbol: String {
+        if model.isScanPaused { return "pause.circle.fill" }
+        if model.isScanning { return "viewfinder.circle.fill" }
+        return "square.3.layers.3d"
+    }
+}

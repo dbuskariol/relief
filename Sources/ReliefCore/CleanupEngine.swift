@@ -301,6 +301,17 @@ public enum SecurityScopedBookmark {
             relativeTo: nil
         )
     }
+
+    public static func resolve(_ data: Data) throws -> (url: URL, isStale: Bool) {
+        var isStale = false
+        let url = try URL(
+            resolvingBookmarkData: data,
+            options: [.withSecurityScope],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        )
+        return (url, isStale)
+    }
 }
 
 public struct SystemPowerState: Equatable, Sendable {

@@ -47,6 +47,40 @@ enum ExploreViewMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum ReliefSettingsCategory: String, CaseIterable, Identifiable {
+    case general = "General"
+    case scanning = "Scanning"
+    case permissions = "Permissions"
+    case updates = "Updates"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .scanning: "viewfinder"
+        case .permissions: "lock.shield"
+        case .updates: "arrow.triangle.2.circlepath"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .general: "Choose how Relief behaves and manages scheduled work."
+        case .scanning: "Tune metadata traversal and saved scan behavior."
+        case .permissions: "Review the macOS access required for complete volume scans."
+        case .updates: "Keep Relief current through signed, verified updates."
+        }
+    }
+}
+
+enum ScanLifecycleState: Equatable {
+    case idle
+    case running
+    case paused
+    case cancelling
+}
+
 struct PendingCleanup: Identifiable {
     var id = UUID()
     var rule: CleanupRule
@@ -138,10 +172,12 @@ private struct SnapshotComputedState: Sendable {
 final class ReliefAppModel {
     var selectedSection: AppSection = .dashboard
     var exploreViewMode: ExploreViewMode = .treemap
+    var selectedSettingsCategory: ReliefSettingsCategory = .general
     var summaries: [ScanSummary] = []
     var selectedSnapshot: ScanSnapshot?
     var scanProgress: ScanProgress?
-    var isScanning = false
+    var scanLifecycle: ScanLifecycleState = .idle
+    var fullDiskAccessStatus = FullDiskAccessProbe().check()
     var isLoadingSnapshot = false
     var focusPath: String?
     var searchText = "" {
@@ -172,7 +208,10 @@ final class ReliefAppModel {
 
     @ObservationIgnored private let snapshotStore = SnapshotStore()
     @ObservationIgnored private let ruleStore = RuleStore()
+    @ObservationIgnored private let scanRootStore = ScanRootStore()
     @ObservationIgnored private var scanTask: Task<Void, Never>?
+    @ObservationIgnored private var scanControl: ScanControl?
+    @ObservationIgnored private var activeScanID: UUID?
     @ObservationIgnored private var duplicateTask: Task<Void, Never>?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
@@ -181,6 +220,7 @@ final class ReliefAppModel {
 
     init() {
         refreshVolumes()
+        refreshSystemAccess()
         scheduledServiceStatus = Self.agentService.status
         Task { await reloadPersistence() }
 #if DEBUG
@@ -191,6 +231,8 @@ final class ReliefAppModel {
     }
 
     deinit {
+        let control = scanControl
+        Task { await control?.cancel() }
         scanTask?.cancel()
         duplicateTask?.cancel()
         loadTask?.cancel()
@@ -200,6 +242,18 @@ final class ReliefAppModel {
 
     var focus: String {
         focusPath ?? selectedSnapshot?.rootPath ?? ""
+    }
+
+    var isScanning: Bool {
+        scanLifecycle != .idle
+    }
+
+    var isScanPaused: Bool {
+        scanLifecycle == .paused
+    }
+
+    var permissionDeniedIssueCount: Int {
+        selectedSnapshot?.issues.lazy.filter(\.isPermissionDenied).count ?? 0
     }
 
     var visibleEntries: [FileEntry] {
@@ -273,13 +327,28 @@ final class ReliefAppModel {
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        startScan(url: url)
+        let location = FileLocation(
+            path: url.standardizedFileURL.path,
+            bookmark: try? SecurityScopedBookmark.create(for: url)
+        )
+        Task {
+            try? await scanRootStore.save(location)
+        }
+        startScan(url: url, bookmark: location.bookmark)
     }
 
-    func startScan(url: URL) {
-        scanTask?.cancel()
+    func startScan(url: URL, bookmark: Data? = nil) {
+        let previousTask = scanTask
+        let previousControl = scanControl
+        previousTask?.cancel()
+        Task { await previousControl?.cancel() }
+
+        let scanID = UUID()
+        let control = ScanControl()
+        activeScanID = scanID
+        scanControl = control
         selectedSection = .scan
-        isScanning = true
+        scanLifecycle = .running
         scanProgress = ScanProgress(
             currentPath: url.path,
             itemCount: 0,
@@ -291,10 +360,27 @@ final class ReliefAppModel {
         let scanner = FileScanner()
         scanTask = Task { [weak self] in
             guard let self else { return }
-            let didStart = url.startAccessingSecurityScopedResource()
+            let scanURL: URL
+            if let bookmark,
+               let resolved = try? SecurityScopedBookmark.resolve(bookmark) {
+                scanURL = resolved.url
+                if resolved.isStale,
+                   let refreshed = try? SecurityScopedBookmark.create(for: resolved.url) {
+                    try? await self.scanRootStore.save(
+                        FileLocation(path: resolved.url.path, bookmark: refreshed)
+                    )
+                }
+            } else if let saved = try? await self.scanRootStore.location(for: url.standardizedFileURL.path),
+                      let savedBookmark = saved.bookmark,
+                      let resolved = try? SecurityScopedBookmark.resolve(savedBookmark) {
+                scanURL = resolved.url
+            } else {
+                scanURL = url
+            }
+            let didStart = scanURL.startAccessingSecurityScopedResource()
             defer {
                 if didStart {
-                    url.stopAccessingSecurityScopedResource()
+                    scanURL.stopAccessingSecurityScopedResource()
                 }
             }
             do {
@@ -306,40 +392,87 @@ final class ReliefAppModel {
                     ? true
                     : defaults.bool(forKey: "scanPackages")
                 let snapshot = try await scanner.scan(
-                    root: url,
+                    root: scanURL,
                     options: ScanOptions(
                         includeHidden: includesHidden,
                         scanPackageContents: scansPackages
-                    )
+                    ),
+                    control: control
                 ) { progress in
                     await MainActor.run {
-                        self.scanProgress = progress
+                        if self.activeScanID == scanID {
+                            self.scanProgress = progress
+                        }
                     }
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.activeScanID == scanID else { return }
                 _ = try await self.snapshotStore.save(snapshot)
+                try Task.checkCancellation()
                 let computed = await Task.detached(priority: .userInitiated) {
                     SnapshotComputedState.make(for: snapshot)
                 }.value
+                try Task.checkCancellation()
                 self.apply(snapshot: snapshot, computed: computed)
                 self.summaries = try await self.snapshotStore.summaries()
-                self.isScanning = false
+                self.finishScan(id: scanID)
                 self.selectedSection = .explore
-                self.notice = "Scanned \(snapshot.fileCount.formatted()) items in \(snapshot.duration.formatted(.number.precision(.fractionLength(1)))) seconds."
+                let accessFailures = snapshot.issues.lazy.filter(\.isPermissionDenied).count
+                self.notice = accessFailures == 0
+                    ? "Scanned \(snapshot.fileCount.formatted()) items in \(snapshot.duration.formatted(.number.precision(.fractionLength(1)))) seconds."
+                    : "Scan finished with \(accessFailures.formatted()) protected locations skipped. Review Full Disk Access."
             } catch is CancellationError {
-                self.isScanning = false
+                guard self.activeScanID == scanID else { return }
+                self.finishScan(id: scanID)
                 self.notice = "Scan cancelled."
             } catch {
-                self.isScanning = false
+                guard self.activeScanID == scanID else { return }
+                self.finishScan(id: scanID)
                 self.errorMessage = error.localizedDescription
             }
         }
     }
 
+    func pauseScan() {
+        guard scanLifecycle == .running, let scanControl else { return }
+        scanLifecycle = .paused
+        Task { await scanControl.pause() }
+    }
+
+    func resumeScan() {
+        guard scanLifecycle == .paused, let scanControl else { return }
+        scanLifecycle = .running
+        Task { await scanControl.resume() }
+    }
+
     func cancelScan() {
-        scanTask?.cancel()
-        scanTask = nil
-        isScanning = false
+        guard scanLifecycle != .idle else { return }
+        scanLifecycle = .cancelling
+        let task = scanTask
+        let control = scanControl
+        // Mark the parent task cancelled immediately. Waking paused workers is
+        // cooperative cleanup and must not delay propagation into the group.
+        task?.cancel()
+        Task {
+            await control?.cancel()
+        }
+    }
+
+    func refreshSystemAccess() {
+        fullDiskAccessStatus = FullDiskAccessProbe().check()
+    }
+
+    func openFullDiskAccessSettings() {
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"
+        ) else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    func showSettings(_ category: ReliefSettingsCategory) {
+        selectedSettingsCategory = category
+        selectedSection = .settings
     }
 
     func openSnapshot(id: UUID, section: AppSection = .explore) {
@@ -620,6 +753,14 @@ final class ReliefAppModel {
         selectedEntryID = nil
         cleanupSelection = []
         duplicateGroups = []
+    }
+
+    private func finishScan(id: UUID) {
+        guard activeScanID == id else { return }
+        scanLifecycle = .idle
+        activeScanID = nil
+        scanControl = nil
+        scanTask = nil
     }
 
     private func scheduleSearch() {

@@ -141,6 +141,15 @@ public struct ScanIssue: Codable, Hashable, Identifiable, Sendable {
         self.path = path
         self.message = message
     }
+
+    public var isPermissionDenied: Bool {
+        let normalized = message.lowercased()
+        return normalized.contains("operation not permitted")
+            || normalized.contains("permission denied")
+            || normalized.contains("nscocoaerrordomain 257")
+            || normalized.contains("nsposixerrordomain 1")
+            || normalized.contains("nsposixerrordomain 13")
+    }
 }
 
 public struct ScanOptions: Codable, Hashable, Sendable {

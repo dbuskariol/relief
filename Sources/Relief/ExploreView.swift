@@ -7,39 +7,16 @@ struct ExploreView: View {
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Explore")
-                        .font(.system(size: 25, weight: .semibold, design: .rounded))
-                    if let snapshot = model.selectedSnapshot {
-                        Text("\(snapshot.fileCount.formatted()) files · \(ByteCountFormatter.relief.string(fromByteCount: snapshot.totalSize))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("Open a saved scan or start a new one")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                Picker("View", selection: $model.exploreViewMode) {
-                    ForEach(ExploreViewMode.allCases) { mode in
-                        Label(mode.rawValue, systemImage: mode.symbol).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 390)
+            WorkspaceHeader(
+                title: "Explore",
+                subtitle: exploreSubtitle
+            ) {
                 Button {
                     model.chooseAndScan()
                 } label: {
                     Label("New Scan", systemImage: "viewfinder")
                 }
-                .buttonStyle(.borderedProminent)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 18)
-            .padding(.bottom, 14)
-
             Divider()
 
             if model.selectedSnapshot == nil {
@@ -50,7 +27,6 @@ struct ExploreView: View {
                     actionTitle: "New Scan…",
                     action: model.chooseAndScan
                 )
-                .padding(24)
             } else {
                 VStack(spacing: 0) {
                     exploreToolbar
@@ -67,6 +43,26 @@ struct ExploreView: View {
             }
         }
         .background(ReliefTheme.background)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .navigationTitle("Explore")
+        .toolbar {
+            ToolbarItem {
+                Picker("View", selection: $model.exploreViewMode) {
+                    ForEach(ExploreViewMode.allCases) { mode in
+                        Label(mode.rawValue, systemImage: mode.symbol).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 330)
+            }
+        }
+    }
+
+    private var exploreSubtitle: String {
+        if let snapshot = model.selectedSnapshot {
+            return "\(snapshot.fileCount.formatted()) files · \(ByteCountFormatter.relief.string(fromByteCount: snapshot.totalSize))"
+        }
+        return "Open a saved scan or start a new one."
     }
 
     private var exploreToolbar: some View {

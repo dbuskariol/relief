@@ -5,15 +5,30 @@ struct ScanView: View {
 
     var body: some View {
         PageScaffold(
-            title: model.isScanning ? "Scanning" : "New Scan",
-            subtitle: model.isScanning ? "Reading file metadata without hashing file contents" : "Choose a folder or mounted volume to map",
+            title: scanTitle,
+            subtitle: scanSubtitle,
             actions: {
                 if model.isScanning {
+                    if model.isScanPaused {
+                        Button {
+                            model.resumeScan()
+                        } label: {
+                            Label("Resume", systemImage: "play.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else if model.scanLifecycle == .running {
+                        Button {
+                            model.pauseScan()
+                        } label: {
+                            Label("Pause", systemImage: "pause.fill")
+                        }
+                    }
                     Button(role: .destructive) {
                         model.cancelScan()
                     } label: {
                         Label("Cancel", systemImage: "xmark")
                     }
+                    .disabled(model.scanLifecycle == .cancelling)
                 } else {
                     Button {
                         model.chooseAndScan()
@@ -24,14 +39,25 @@ struct ScanView: View {
                 }
             }
         ) {
+            if !model.fullDiskAccessStatus.hasLikelyFullDiskAccess {
+                SystemAccessNotice(
+                    detail: "Selected folders remain available through saved authorization, but complete startup-volume scans require Full Disk Access."
+                ) {
+                    model.showSettings(.permissions)
+                }
+            }
+
             if model.isScanning, let progress = model.scanProgress {
                 ReliefCard {
                     VStack(alignment: .leading, spacing: 16) {
                         HStack(spacing: 14) {
-                            ProgressView()
-                                .controlSize(.large)
+                            Image(systemName: model.isScanPaused ? "pause.circle.fill" : "viewfinder.circle.fill")
+                                .font(.system(size: 34))
+                                .foregroundStyle(model.isScanPaused ? Color.orange : Color.accentColor)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("Mapping \(progress.itemCount.formatted()) items")
+                                Text(model.isScanPaused
+                                    ? "Paused at \(progress.itemCount.formatted()) items"
+                                    : "Mapping \(progress.itemCount.formatted()) items")
                                     .font(.title3.weight(.semibold))
                                 Text(progress.currentPath)
                                     .font(.caption)
@@ -42,6 +68,7 @@ struct ScanView: View {
                         }
                         ProgressView()
                             .progressViewStyle(.linear)
+                            .opacity(model.isScanPaused ? 0.45 : 1)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 12)], spacing: 12) {
                             StatPanel(title: "Items", value: progress.itemCount.formatted(), symbol: "doc.on.doc", tint: .blue)
                             StatPanel(
@@ -76,7 +103,7 @@ struct ScanView: View {
                 EmptyWorkspace(
                     symbol: "viewfinder",
                     title: "Ready to map your storage",
-                    message: "Relief reads names, sizes, dates, and file types in one metadata pass. Package contents and other volumes are skipped by default.",
+                    message: "Relief reads names, sizes, dates, and file types in one metadata pass. Ordinary scans never hash or open file contents.",
                     actionTitle: "Choose a Folder or Volume…",
                     action: model.chooseAndScan
                 )
@@ -110,6 +137,24 @@ struct ScanView: View {
                     }
                 }
             }
+        }
+    }
+
+    private var scanTitle: String {
+        switch model.scanLifecycle {
+        case .idle: "New Scan"
+        case .running: "Scanning"
+        case .paused: "Scan Paused"
+        case .cancelling: "Stopping Scan"
+        }
+    }
+
+    private var scanSubtitle: String {
+        switch model.scanLifecycle {
+        case .idle: "Choose a folder or mounted volume to map."
+        case .running: "Reading prefetched file metadata with bounded concurrent workers."
+        case .paused: "Traversal state is preserved; resume to continue the same scan."
+        case .cancelling: "Finishing active metadata calls and releasing resources."
         }
     }
 }

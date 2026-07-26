@@ -10,7 +10,8 @@ let package = Package(
     products: [
         .library(name: "ReliefCore", targets: ["ReliefCore"]),
         .executable(name: "Relief", targets: ["Relief"]),
-        .executable(name: "ReliefAgent", targets: ["ReliefAgent"])
+        .executable(name: "ReliefAgent", targets: ["ReliefAgent"]),
+        .executable(name: "ReliefScanBenchmark", targets: ["ReliefScanBenchmark"])
     ],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.9.4")
@@ -28,10 +29,14 @@ let package = Package(
             name: "ReliefAgent",
             dependencies: ["ReliefCore"]
         ),
+        .executableTarget(
+            name: "ReliefScanBenchmark",
+            dependencies: ["ReliefCore"],
+            path: "Tools/ReliefScanBenchmark"
+        ),
         .testTarget(
             name: "ReliefCoreTests",
             dependencies: ["ReliefCore"]
         )
     ]
 )
-

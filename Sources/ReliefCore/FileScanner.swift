@@ -8,17 +8,24 @@ public struct FileScanner: Sendable {
         category: "FilesystemScan"
     )
 
-    public init() {}
+    private let concurrentDirectoryLimit: Int
+
+    public init(concurrentDirectoryLimit: Int? = nil) {
+        let automaticLimit = min(max(ProcessInfo.processInfo.activeProcessorCount, 2), 8)
+        self.concurrentDirectoryLimit = min(max(concurrentDirectoryLimit ?? automaticLimit, 1), 32)
+    }
 
     public func scan(
         root inputRoot: URL,
         options: ScanOptions = ScanOptions(),
+        control: ScanControl = ScanControl(),
         progress: (@Sendable (ScanProgress) async -> Void)? = nil
     ) async throws -> ScanSnapshot {
         let signpostID = Self.signposter.makeSignpostID()
         let interval = Self.signposter.beginInterval("Scan", id: signpostID)
         defer { Self.signposter.endInterval("Scan", interval) }
         let startedAt = Date()
+        let startedInstant = ContinuousClock.now
         let root = inputRoot.standardizedFileURL
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory), isDirectory.boolValue else {
@@ -42,27 +49,7 @@ public struct FileScanner: Sendable {
         ]
         let rootValues = try root.resourceValues(forKeys: keys)
         let rootVolumeID = String(describing: rootValues.volumeIdentifier)
-        var enumerationOptions: FileManager.DirectoryEnumerationOptions = []
-        if !options.includeHidden {
-            enumerationOptions.insert(.skipsHiddenFiles)
-        }
-        if !options.scanPackageContents {
-            enumerationOptions.insert(.skipsPackageDescendants)
-        }
-
         var issues: [ScanIssue] = []
-        guard let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: Array(keys),
-            options: enumerationOptions,
-            errorHandler: { url, error in
-                issues.append(ScanIssue(path: url.path, message: error.localizedDescription))
-                return true
-            }
-        ) else {
-            throw ReliefError.inaccessiblePath(root.path)
-        }
-
         var rawEntries: [FileEntry] = []
         rawEntries.reserveCapacity(64_000)
         var logicalTotal: Int64 = 0
@@ -72,86 +59,63 @@ public struct FileScanner: Sendable {
         var lastProgressAt = ContinuousClock.now
         let clock = ContinuousClock()
 
-        while let url = enumerator.nextObject() as? URL {
-            try Task.checkCancellation()
-            let standardizedURL = url.standardizedFileURL
-            let path = standardizedURL.path
-            if shouldExclude(url: standardizedURL, path: path, options: options) {
-                if (try? standardizedURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                    enumerator.skipDescendants()
-                }
-                continue
-            }
-
-            do {
-                let values = try standardizedURL.resourceValues(forKeys: keys)
-                if values.isSymbolicLink == true {
-                    continue
-                }
-                if options.stayOnVolume,
-                   String(describing: values.volumeIdentifier) != rootVolumeID {
-                    if values.isDirectory == true {
-                        enumerator.skipDescendants()
+        var pendingDirectories = [root]
+        var activeWorkers = 0
+        try await withThrowingTaskGroup(of: DirectoryBatch.self) { group in
+            func scheduleAvailableWorkers() {
+                while activeWorkers < concurrentDirectoryLimit,
+                      let directory = pendingDirectories.popLast() {
+                    activeWorkers += 1
+                    group.addTask(priority: .userInitiated) {
+                        try await scanDirectory(
+                            directory,
+                            rootVolumeID: rootVolumeID,
+                            options: options,
+                            control: control
+                        )
                     }
-                    continue
                 }
-
-                let directory = values.isDirectory == true
-                let package = values.isPackage == true
-                let logicalSize = directory ? 0 : Int64(values.fileSize ?? 0)
-                let resourceIdentifier = values.fileResourceIdentifier.map { String(describing: $0) }
-                let rawAllocatedSize = directory ? 0 : Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
-                let allocatedSize: Int64
-                if let resourceIdentifier, !directory {
-                    allocatedSize = allocatedResourceIdentifiers.insert(resourceIdentifier).inserted
-                        ? rawAllocatedSize
-                        : 0
-                } else {
-                    allocatedSize = rawAllocatedSize
-                }
-                let entry = FileEntry(
-                    path: path,
-                    name: standardizedURL.lastPathComponent,
-                    isDirectory: directory,
-                    isPackage: package,
-                    isHidden: values.isHidden == true,
-                    logicalSize: logicalSize,
-                    allocatedSize: allocatedSize,
-                    descendantFileCount: directory ? 0 : 1,
-                    modifiedAt: values.contentModificationDate,
-                    createdAt: values.creationDate,
-                    category: Self.category(
-                        for: standardizedURL,
-                        contentType: values.contentType,
-                        isDirectory: directory,
-                        isPackage: package
-                    ),
-                    contentType: values.contentType?.identifier,
-                    resourceIdentifier: resourceIdentifier
-                )
-                rawEntries.append(entry)
-                logicalTotal += logicalSize
-                allocatedTotal += allocatedSize
-            } catch {
-                issues.append(ScanIssue(path: path, message: error.localizedDescription))
             }
 
-            let now = clock.now
-            if now - lastProgressAt >= .milliseconds(100) {
-                lastProgressAt = now
-                await progress?(
-                    ScanProgress(
-                        currentPath: path,
-                        itemCount: rawEntries.count,
-                        totalLogicalSize: logicalTotal,
-                        totalAllocatedSize: allocatedTotal,
-                        elapsed: Date().timeIntervalSince(startedAt)
+            scheduleAvailableWorkers()
+            while let batch = try await group.next() {
+                activeWorkers -= 1
+                try Task.checkCancellation()
+                try await control.checkpoint()
+                issues.append(contentsOf: batch.issues)
+                pendingDirectories.append(contentsOf: batch.childDirectories)
+
+                for var entry in batch.entries {
+                    if let resourceIdentifier = entry.resourceIdentifier,
+                       !entry.isDirectory,
+                       !allocatedResourceIdentifiers.insert(resourceIdentifier).inserted {
+                        entry.allocatedSize = 0
+                    }
+                    rawEntries.append(entry)
+                    logicalTotal += entry.logicalSize
+                    allocatedTotal += entry.allocatedSize
+                }
+
+                let now = clock.now
+                if now - lastProgressAt >= .milliseconds(100) {
+                    lastProgressAt = now
+                    await progress?(
+                        ScanProgress(
+                            currentPath: batch.directoryPath,
+                            itemCount: rawEntries.count,
+                            totalLogicalSize: logicalTotal,
+                            totalAllocatedSize: allocatedTotal,
+                            elapsed: await control.activeElapsed(since: startedInstant)
+                        )
                     )
-                )
+                }
+                scheduleAvailableWorkers()
             }
         }
 
-        let entries = aggregateDirectories(
+        try Task.checkCancellation()
+        try await control.checkpoint()
+        let entries = try aggregateDirectories(
             root: root,
             rootValues: rootValues,
             rawEntries: rawEntries,
@@ -164,7 +128,7 @@ public struct FileScanner: Sendable {
                 itemCount: entries.count,
                 totalLogicalSize: logicalTotal,
                 totalAllocatedSize: allocatedTotal,
-                elapsed: Date().timeIntervalSince(startedAt)
+                elapsed: await control.activeElapsed(since: startedInstant)
             )
         )
         return ScanSnapshot(
@@ -176,6 +140,125 @@ public struct FileScanner: Sendable {
             entries: entries,
             issues: issues
         )
+    }
+
+    private struct DirectoryBatch: Sendable {
+        var directoryPath: String
+        var entries: [FileEntry]
+        var childDirectories: [URL]
+        var issues: [ScanIssue]
+    }
+
+    private func scanDirectory(
+        _ directory: URL,
+        rootVolumeID: String,
+        options: ScanOptions,
+        control: ScanControl
+    ) async throws -> DirectoryBatch {
+        try await control.checkpoint()
+        var enumerationOptions: FileManager.DirectoryEnumerationOptions = []
+        if !options.includeHidden {
+            enumerationOptions.insert(.skipsHiddenFiles)
+        }
+
+        let keys: Set<URLResourceKey> = [
+            .isDirectoryKey,
+            .isSymbolicLinkKey,
+            .isPackageKey,
+            .isHiddenKey,
+            .fileSizeKey,
+            .totalFileAllocatedSizeKey,
+            .contentModificationDateKey,
+            .creationDateKey,
+            .contentTypeKey,
+            .fileResourceIdentifierKey,
+            .volumeIdentifierKey
+        ]
+        let urls: [URL]
+        do {
+            urls = try FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: Array(keys),
+                options: enumerationOptions
+            )
+        } catch {
+            return DirectoryBatch(
+                directoryPath: directory.path,
+                entries: [],
+                childDirectories: [],
+                issues: [ScanIssue(path: directory.path, message: Self.issueMessage(for: error))]
+            )
+        }
+
+        var entries: [FileEntry] = []
+        var children: [URL] = []
+        var issues: [ScanIssue] = []
+        entries.reserveCapacity(urls.count)
+        children.reserveCapacity(min(urls.count, 128))
+
+        for (index, url) in urls.enumerated() {
+            if index.isMultiple(of: 128) {
+                try await control.checkpoint()
+            }
+            let standardizedURL = url.standardizedFileURL
+            let path = standardizedURL.path
+            guard !shouldExclude(url: standardizedURL, path: path, options: options) else {
+                continue
+            }
+            do {
+                let values = try standardizedURL.resourceValues(forKeys: keys)
+                guard values.isSymbolicLink != true else { continue }
+                guard !options.stayOnVolume
+                        || String(describing: values.volumeIdentifier) == rootVolumeID
+                else {
+                    continue
+                }
+
+                let isDirectory = values.isDirectory == true
+                let isPackage = values.isPackage == true
+                let logicalSize = isDirectory ? 0 : Int64(values.fileSize ?? 0)
+                let allocatedSize = isDirectory
+                    ? 0
+                    : Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
+                let entry = FileEntry(
+                    path: path,
+                    name: standardizedURL.lastPathComponent,
+                    isDirectory: isDirectory,
+                    isPackage: isPackage,
+                    isHidden: values.isHidden == true,
+                    logicalSize: logicalSize,
+                    allocatedSize: allocatedSize,
+                    descendantFileCount: isDirectory ? 0 : 1,
+                    modifiedAt: values.contentModificationDate,
+                    createdAt: values.creationDate,
+                    category: Self.category(
+                        for: standardizedURL,
+                        contentType: values.contentType,
+                        isDirectory: isDirectory,
+                        isPackage: isPackage
+                    ),
+                    contentType: values.contentType?.identifier,
+                    resourceIdentifier: values.fileResourceIdentifier.map { String(describing: $0) }
+                )
+                entries.append(entry)
+                if isDirectory, options.scanPackageContents || !isPackage {
+                    children.append(standardizedURL)
+                }
+            } catch {
+                issues.append(ScanIssue(path: path, message: Self.issueMessage(for: error)))
+            }
+        }
+        return DirectoryBatch(
+            directoryPath: directory.path,
+            entries: entries,
+            childDirectories: children,
+            issues: issues
+        )
+    }
+
+    private static func issueMessage(for error: Error) -> String {
+        let nsError = error as NSError
+        return "\(nsError.localizedDescription) [\(nsError.domain) \(nsError.code)]"
     }
 
     private func shouldExclude(url: URL, path: String, options: ScanOptions) -> Bool {
@@ -194,7 +277,7 @@ public struct FileScanner: Sendable {
         rawEntries: [FileEntry],
         logicalTotal: Int64,
         allocatedTotal: Int64
-    ) -> [FileEntry] {
+    ) throws -> [FileEntry] {
         struct Aggregate {
             var logical: Int64 = 0
             var allocated: Int64 = 0
@@ -212,19 +295,41 @@ public struct FileScanner: Sendable {
         }
 
         var aggregateByPath: [String: Aggregate] = [:]
-        aggregateByPath.reserveCapacity(rawEntries.count / 3)
-        for entry in rawEntries where !entry.isDirectory {
-            var parent = entry.parentPath
-            while parent == root.path || parent.hasPrefix(root.path + "/") {
-                var aggregate = aggregateByPath[parent, default: Aggregate()]
-                aggregate.logical += entry.logicalSize
-                aggregate.allocated += entry.allocatedSize
-                aggregate.files += 1
-                aggregate.bytesByCategory[entry.category, default: 0] += entry.allocatedSize
-                aggregateByPath[parent] = aggregate
-                if parent == root.path { break }
-                parent = URL(fileURLWithPath: parent).deletingLastPathComponent().path
+        let directories = rawEntries.filter(\.isDirectory)
+        aggregateByPath.reserveCapacity(directories.count + 1)
+        aggregateByPath[root.path] = Aggregate()
+        for (index, entry) in rawEntries.enumerated() where !entry.isDirectory {
+            if index.isMultiple(of: 4_096) {
+                try Task.checkCancellation()
             }
+            let parent = entry.parentPath
+            var aggregate = aggregateByPath[parent, default: Aggregate()]
+            aggregate.logical += entry.logicalSize
+            aggregate.allocated += entry.allocatedSize
+            aggregate.files += 1
+            aggregate.bytesByCategory[entry.category, default: 0] += entry.allocatedSize
+            aggregateByPath[parent] = aggregate
+        }
+
+        // Fold each directory into its parent once, deepest first. This avoids
+        // the old O(files × path depth) ancestor walk on very large scans.
+        for (index, directory) in directories
+            .sorted(by: { pathDepth($0.path) > pathDepth($1.path) })
+            .enumerated() {
+            if index.isMultiple(of: 2_048) {
+                try Task.checkCancellation()
+            }
+            let aggregate = aggregateByPath[directory.path, default: Aggregate()]
+            let parent = directory.parentPath
+            guard parent == root.path || parent.hasPrefix(root.path + "/") else { continue }
+            var parentAggregate = aggregateByPath[parent, default: Aggregate()]
+            parentAggregate.logical += aggregate.logical
+            parentAggregate.allocated += aggregate.allocated
+            parentAggregate.files += aggregate.files
+            for (category, bytes) in aggregate.bytesByCategory {
+                parentAggregate.bytesByCategory[category, default: 0] += bytes
+            }
+            aggregateByPath[parent] = parentAggregate
         }
 
         let rootAggregate = aggregateByPath[root.path]
@@ -247,9 +352,15 @@ public struct FileScanner: Sendable {
             resourceIdentifier: rootValues.fileResourceIdentifier.map { String(describing: $0) }
         )
 
-        let updated = rawEntries.map { entry -> FileEntry in
+        var updated: [FileEntry] = []
+        updated.reserveCapacity(rawEntries.count)
+        for (index, entry) in rawEntries.enumerated() {
+            if index.isMultiple(of: 4_096) {
+                try Task.checkCancellation()
+            }
             guard entry.isDirectory, let aggregate = aggregateByPath[entry.path] else {
-                return entry
+                updated.append(entry)
+                continue
             }
             var result = entry
             result.logicalSize = aggregate.logical
@@ -259,9 +370,17 @@ public struct FileScanner: Sendable {
                let dominant = dominantCategory(in: aggregate) {
                 result.category = dominant
             }
-            return result
+            updated.append(result)
         }
         return [rootEntry] + updated
+    }
+
+    private func pathDepth(_ path: String) -> Int {
+        path.utf8.reduce(into: 0) { count, byte in
+            if byte == 47 {
+                count += 1
+            }
+        }
     }
 
     public static func category(

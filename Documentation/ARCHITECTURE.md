@@ -16,16 +16,30 @@ There is no privileged helper, daemon, kernel extension, system extension, XPC s
 
 1. A native open panel grants access to a folder or volume.
 2. `FileScanner` standardizes the root and reads its volume identity.
-3. `FileManager.DirectoryEnumerator` prefetches directory, regular-file, symlink, package, hidden, logical-size, allocated-size, dates, content type, resource identifier, and volume values.
-4. Relief skips symbolic links, unwanted metadata folders, excluded prefixes, and other mounted volumes by default.
-5. Files become compact value-type `FileEntry` records. Stable resource identifiers prevent hard links from counting allocated bytes more than once.
-6. Progress is coalesced to a 100 ms cadence and delivered through an async `@Sendable` callback.
-7. A bottom-up aggregation computes directory logical bytes, unique allocated bytes, and descendant file counts.
-8. The completed snapshot is encoded as a binary property list and atomically replaced in Application Support.
+3. `FileScanner` maintains a bounded directory queue with at most eight concurrent workers by default (configurable from one through 32 for testing and benchmarking).
+4. Each worker uses shallow `FileManager.contentsOfDirectory` batches with directory, regular-file, symlink, package, hidden, logical-size, allocated-size, dates, content type, resource identifier, and volume values prefetched by the filesystem.
+5. Relief skips symbolic links, unwanted metadata folders, excluded prefixes, package descendants when disabled, and other mounted volumes by default.
+6. Files become compact value-type `FileEntry` records. The coordinating task applies stable resource identifiers centrally so hard links cannot count allocated bytes more than once.
+7. Progress is coalesced to a 100 ms cadence and delivered through an async `@Sendable` callback.
+8. A cancellable bottom-up fold computes directory logical bytes, unique allocated bytes, and descendant file counts in linear time over entries and directories.
+9. The completed snapshot is encoded as a binary property list and atomically replaced in Application Support.
 
 There is no content hashing, thumbnailing, Quick Look generation, MIME sniffing, network access, or main-actor filesystem work in the scan hot path.
 
+`ScanControl` is an actor shared by the coordinator and every worker. Pausing suspends workers at bounded checkpoints while retaining the directory queue and collected entries. Resume releases them into the same traversal. Cancel first cancels the owner task synchronously, then marks the shared control cancelled and releases all continuations. Traversal, aggregation, and the pre-save handoff all check cancellation. Active elapsed time uses `ContinuousClock` and subtracts paused intervals.
+
 `OSSignposter` records scan intervals under subsystem `com.relief.mac`. Instruments is the authority for regression work; intuition is not.
+
+`ReliefScanBenchmark` exercises the same release scanner with an explicit worker count. On the development 8-core Apple M2 MacBook Air, eight workers measured 2.24× the one-worker throughput on Visual Studio Code.app (3,070 entries) and 2.19× on Xcode.app (147,011 entries). These numbers establish a local regression baseline, not a cross-machine guarantee.
+
+## Filesystem authorization
+
+Relief uses two complementary macOS mechanisms:
+
+- A native open panel creates a persistent security-scoped bookmark for every interactively selected scan root. Up to 32 recent roots are stored in `ScanRoots.json`; stale bookmarks are refreshed after resolution. This avoids repeatedly asking for the same user-selected folder.
+- Full Disk Access is required for complete startup-volume coverage of TCC-protected locations. macOS publishes no direct status API and does not allow an app to grant this permission. Relief uses a non-invasive readability probe across protected Mail, Messages, Safari, and TCC paths and deep-links to the Full Disk Access pane in System Settings.
+
+Bookmarks do not bypass TCC, and Full Disk Access does not replace explicit cleanup-root containment. The UI reports skipped protected paths instead of presenting an incomplete scan as complete.
 
 ## Saved scans and indexed views
 
@@ -80,6 +94,7 @@ The agent wakes at a bounded 15-minute interval. It reads atomically persisted r
 
 - Application state is isolated to `@MainActor` in an Observation model.
 - Snapshot and rule persistence are actors.
+- Scan pause state and worker continuations are isolated to `ScanControl`.
 - Core values crossing isolation boundaries conform to `Sendable`.
 - Each long-lived UI operation has one owned `Task` and explicit cancellation.
 - Duplicate and cleanup engines do not publish high-frequency observable state.
@@ -91,6 +106,7 @@ The agent wakes at a bounded 15-minute interval. It reads atomically persisted r
 `~/Library/Application Support/Relief` contains:
 
 - `Snapshots/*.reliefscan`: binary property-list scan snapshots;
+- `ScanRoots.json`: recent interactively approved scan roots and their security-scoped bookmarks;
 - `CleanupRules.json`: readable, atomically replaced rule definitions and bookmarks;
 - `CleanupHistory.json`: bounded operational audit history.
 

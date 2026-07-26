@@ -7,35 +7,30 @@ struct CleanupView: View {
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 16) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Cleanup")
-                        .font(.system(size: 28, weight: .semibold, design: .rounded))
-                    Text("Select reviewed files, then move them to Trash with one recoverable action")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
+            WorkspaceHeader(
+                title: "Cleanup",
+                subtitle: "Review files, then move them to Trash with one recoverable action."
+            ) {
                 if !model.cleanupSelection.isEmpty {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text(ByteCountFormatter.relief.string(fromByteCount: model.totalSelectedCleanupSize))
-                            .font(.headline)
-                            .monospacedDigit()
-                        Text("\(model.cleanupSelection.count.formatted()) selected")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(ByteCountFormatter.relief.string(fromByteCount: model.totalSelectedCleanupSize))
+                                .font(.headline)
+                                .monospacedDigit()
+                            Text("\(model.cleanupSelection.count.formatted()) selected")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button {
+                            model.stageSelectedCleanup()
+                        } label: {
+                            Label("Move to Trash", systemImage: "trash")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
                     }
-                    Button {
-                        model.stageSelectedCleanup()
-                    } label: {
-                        Label("Move to Trash", systemImage: "trash")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
                 }
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 20)
             Divider()
 
             if model.selectedSnapshot == nil {
@@ -46,7 +41,6 @@ struct CleanupView: View {
                     actionTitle: "New Scan…",
                     action: model.chooseAndScan
                 )
-                .padding(24)
             } else {
                 VStack(spacing: 0) {
                     HStack {
@@ -117,6 +111,8 @@ struct CleanupView: View {
             }
         }
         .background(ReliefTheme.background)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .navigationTitle("Cleanup")
     }
 
     private var cleanupEntries: [FileEntry] {

@@ -78,6 +78,120 @@ struct FileScannerTests {
         #expect(mediaEntry.category == .movie)
         #expect(snapshot.rootEntry?.category == .movie)
     }
+
+    @Test("Pause preserves traversal state and resume completes the same scan")
+    func pauseAndResume() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for directoryIndex in 0..<24 {
+            let directory = root.appendingPathComponent("Directory-\(directoryIndex)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            for fileIndex in 0..<12 {
+                try Data(repeating: UInt8(fileIndex), count: 128).write(
+                    to: directory.appendingPathComponent("File-\(fileIndex).bin")
+                )
+            }
+        }
+
+        let control = ScanControl()
+        await control.pause()
+        let completion = CompletionFlag()
+        let task = Task {
+            let snapshot = try await FileScanner(concurrentDirectoryLimit: 4).scan(
+                root: root,
+                control: control
+            )
+            await completion.markComplete()
+            return snapshot
+        }
+
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await control.currentState == .paused)
+        #expect(await completion.isComplete == false)
+
+        await control.resume()
+        let snapshot = try await task.value
+        #expect(snapshot.fileCount == 288)
+        #expect(await completion.isComplete)
+    }
+
+    @Test("Bounded parallel and single-worker scans produce equivalent metadata")
+    func boundedParallelEquivalence() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for directoryIndex in 0..<8 {
+            let directory = root.appendingPathComponent("Branch-\(directoryIndex)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data(repeating: UInt8(directoryIndex), count: 1_024 + directoryIndex).write(
+                to: directory.appendingPathComponent("payload.dat")
+            )
+        }
+
+        let serial = try await FileScanner(concurrentDirectoryLimit: 1).scan(root: root)
+        let parallel = try await FileScanner(concurrentDirectoryLimit: 8).scan(root: root)
+        let serialMetadata = Dictionary(
+            uniqueKeysWithValues: serial.entries.map {
+                ($0.path, [$0.logicalSize, $0.allocatedSize, Int64($0.descendantFileCount)])
+            }
+        )
+        let parallelMetadata = Dictionary(
+            uniqueKeysWithValues: parallel.entries.map {
+                ($0.path, [$0.logicalSize, $0.allocatedSize, Int64($0.descendantFileCount)])
+            }
+        )
+
+        #expect(parallelMetadata == serialMetadata)
+        #expect(parallel.totalSize == serial.totalSize)
+        #expect(parallel.fileCount == serial.fileCount)
+    }
+
+    @Test("Cancelling a paused worker group releases every waiter")
+    func cancelPausedScan() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for directoryIndex in 0..<16 {
+            let directory = root.appendingPathComponent("Branch-\(directoryIndex)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data(repeating: 9, count: 512).write(
+                to: directory.appendingPathComponent("payload.dat")
+            )
+        }
+
+        let control = ScanControl()
+        await control.pause()
+        let task = Task {
+            try await FileScanner(concurrentDirectoryLimit: 8).scan(
+                root: root,
+                control: control
+            )
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        task.cancel()
+        await control.cancel()
+
+        await #expect(throws: CancellationError.self) {
+            try await task.value
+        }
+    }
+}
+
+@Suite("Scan control")
+struct ScanControlTests {
+    @Test("Active elapsed time excludes paused intervals")
+    func activeElapsedExcludesPause() async throws {
+        let control = ScanControl()
+        let start = ContinuousClock.now
+        await control.pause()
+        try await Task.sleep(for: .milliseconds(80))
+        let whilePaused = await control.activeElapsed(since: start)
+        await control.resume()
+        try await Task.sleep(for: .milliseconds(20))
+        let afterResume = await control.activeElapsed(since: start)
+
+        #expect(whilePaused < 0.03)
+        #expect(afterResume >= 0.015)
+        #expect(afterResume < 0.07)
+    }
 }
 
 @Suite("Snapshot persistence")
@@ -129,6 +243,38 @@ struct SnapshotStoreTests {
         )
         try await store.appendHistory(run)
         #expect(try await store.loadHistory().first?.id == run.id)
+    }
+
+    @Test("Authorized scan roots persist and replace bookmarks by path")
+    func scanRootsRoundTrip() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ScanRootStore(fileURL: directory.appendingPathComponent("roots.json"))
+        let path = "/Users/test/Documents"
+
+        try await store.save(FileLocation(path: path, bookmark: Data([1, 2, 3])))
+        try await store.save(FileLocation(path: path, bookmark: Data([4, 5, 6])))
+
+        let locations = try await store.locations()
+        #expect(locations.count == 1)
+        #expect(locations.first?.bookmark == Data([4, 5, 6]))
+        #expect(try await store.location(for: path)?.path == path)
+    }
+}
+
+@Suite("System access")
+struct SystemAccessTests {
+    @Test("Permission-denied scan issues are classified")
+    func permissionIssueClassification() {
+        #expect(ScanIssue(
+            path: "/Users/test/Library/Mail",
+            message: "The file couldn’t be opened. [NSCocoaErrorDomain 257]"
+        ).isPermissionDenied)
+        #expect(ScanIssue(
+            path: "/private",
+            message: "Operation not permitted [NSPOSIXErrorDomain 1]"
+        ).isPermissionDenied)
+        #expect(!ScanIssue(path: "/tmp/file", message: "No such file").isPermissionDenied)
     }
 }
 
@@ -317,4 +463,12 @@ private func makeTemporaryDirectory() throws -> URL {
         .appendingPathComponent("ReliefTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
+}
+
+private actor CompletionFlag {
+    private(set) var isComplete = false
+
+    func markComplete() {
+        isComplete = true
+    }
 }

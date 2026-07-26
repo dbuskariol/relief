@@ -8,8 +8,9 @@ Relief is local-first. File names, paths, metadata, hashes, scans, cleanup rules
 
 | Area | Capability |
 | --- | --- |
-| Scan | Metadata-only recursive scans, same-volume boundaries, cancellation, package/hidden-file controls, inaccessible-path reporting, hard-link-aware allocated sizes, and live progress |
+| Scan | Bounded concurrent metadata scans, first-class pause/resume/cancel, same-volume boundaries, package/hidden-file controls, inaccessible-path reporting, hard-link-aware allocated sizes, and live progress |
 | Saved scans | Atomically written binary snapshots that remain browsable when a disk is disconnected |
+| Access | Full Disk Access readiness, a direct System Settings route, and persistent security-scoped authorization for user-selected scan roots |
 | Explore | Interactive treemap drill-down, sortable file table, type breakdown, age breakdown, breadcrumbs, search, filters, Finder reveal, and an inspector |
 | Insights | Largest files, stale large files, storage by kind, and opt-in byte-identical duplicate analysis |
 | Duplicates | Size grouping, first/last-block quick hashes, then full SHA-256 only for remaining candidates |
@@ -21,7 +22,18 @@ Relief is local-first. File names, paths, metadata, hashes, scans, cleanup rules
 
 ## Performance design
 
-Ordinary scanning never reads file contents. Relief asks the filesystem for a prefetched set of resource values in one enumeration, publishes UI progress at no more than 10 Hz, aggregates directory totals in memory, and writes a compact binary property list only after a scan completes. It deduplicates allocated size for hard links by stable file resource identifier.
+Ordinary scanning never reads file contents. Relief keeps a bounded pool of at most eight directory workers, asks the filesystem for prefetched resource values in shallow batches, and folds those batches into one deterministic metadata index. The bound prevents task explosion and excessive disk seeking while still using modern Apple silicon effectively. Progress is published at no more than 10 Hz, directory totals are aggregated bottom-up in memory, and a compact binary property list is written only after a scan completes. Stable file resource identifiers prevent hard links from counting allocated bytes more than once.
+
+Pause is a cooperative engine state, not a restart. It preserves the traversal queue, completed metadata, and suspended workers. Resume continues the same scan; cancellation releases every paused worker and is also checked during aggregation and persistence handoff. Paused time is excluded from the active elapsed metric.
+
+On an 8-core Apple M2 MacBook Air, the release benchmark measured:
+
+| Target | Entries | 1 worker | 8 workers | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Visual Studio Code.app | 3,070 | 0.400 s | 0.178 s | 2.24× |
+| Xcode.app | 147,011 | 20.074 s | 9.166 s | 2.19× |
+
+Run the same repeatable harness with `swift run -c release ReliefScanBenchmark <folder> [workers]`. Results depend on filesystem cache state, storage, directory shape, and competing I/O, so the benchmark is an engineering regression signal rather than a universal speed claim.
 
 Expensive work is explicit:
 
@@ -48,7 +60,7 @@ Before moving a file, Relief verifies that:
 5. its modification time has not materially changed;
 6. the run remains under its item and byte caps.
 
-Scheduled rules use persistent security-scoped bookmarks for their selected roots. `Review only` is the default action.
+Interactive scan roots and scheduled rules use persistent security-scoped bookmarks created only after an explicit native open-panel selection. Full Disk Access is a separate macOS privacy grant: Relief detects effective readiness with a protected-directory probe and opens the exact System Settings pane, but it cannot grant or toggle that permission itself. `Review only` is the default automation action.
 
 ## Build and test
 
