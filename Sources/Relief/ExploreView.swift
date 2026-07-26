@@ -7,10 +7,7 @@ struct ExploreView: View {
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
-            WorkspaceHeader(
-                title: "Explore",
-                subtitle: exploreSubtitle
-            ) {
+            WorkspaceHeader(title: "Explore", subtitle: exploreSubtitle) {
                 Button {
                     model.chooseAndScan()
                 } label: {
@@ -53,7 +50,8 @@ struct ExploreView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 330)
+                .frame(width: 350)
+                .reliefTooltip("Choose how files in the current folder are visualized.")
             }
         }
     }
@@ -74,10 +72,20 @@ struct ExploreView: View {
                 Image(systemName: "chevron.left")
             }
             .disabled(model.selectedSnapshot?.rootPath == model.focus)
-            .help("Up One Folder")
+            .reliefAccessibleControl("Up One Folder", help: "Show the parent folder in every Explore view.")
 
             BreadcrumbView()
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let period = model.activityFilter {
+                Button {
+                    model.activityFilter = nil
+                } label: {
+                    Label(period.title, systemImage: "xmark.circle.fill")
+                }
+                .buttonStyle(.borderless)
+                .reliefTooltip("Clear the \(period.title.lowercased()) activity filter.")
+            }
 
             Picker("Type", selection: $model.categoryFilter) {
                 Text("All Types").tag(FileCategory?.none)
@@ -86,11 +94,12 @@ struct ExploreView: View {
                 }
             }
             .frame(width: 135)
+            .reliefTooltip("Filter this folder and its descendants by file type.")
 
-            TextField("Search this scan", text: $model.searchText)
+            TextField("Search this folder", text: $model.searchText)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 220)
-                .accessibilityLabel("Search scan")
+                .accessibilityLabel("Search current folder")
             if model.isSearching {
                 ProgressView()
                     .controlSize(.small)
@@ -116,10 +125,51 @@ struct ExploreView: View {
         case .list:
             FileListView(entries: model.visibleEntries)
         case .types:
-            TypeBreakdownView(summaries: model.categorySummaries)
-        case .age:
-            AgeBreakdownView(buckets: model.ageBuckets)
+            if let category = model.categoryFilter {
+                FacetResultsView(
+                    title: category.displayName,
+                    subtitle: "Within \(focusDisplayName)",
+                    symbol: category.symbol,
+                    tint: ReliefTheme.color(for: category),
+                    entries: model.visibleEntries,
+                    clear: { model.categoryFilter = nil }
+                )
+            } else {
+                TypeBreakdownView(
+                    summaries: model.scopeCategorySummaries,
+                    isLoading: model.isAnalyzingScope
+                )
+            }
+        case .activity:
+            if let period = model.activityFilter {
+                FacetResultsView(
+                    title: period.title,
+                    subtitle: "Modified within \(focusDisplayName)",
+                    symbol: "clock.arrow.circlepath",
+                    tint: activityColor(period),
+                    entries: model.visibleEntries,
+                    clear: { model.activityFilter = nil }
+                )
+            } else {
+                ActivityBreakdownView(
+                    buckets: model.scopeActivityBuckets,
+                    isLoading: model.isAnalyzingScope
+                )
+            }
         }
+    }
+
+    private var focusDisplayName: String {
+        guard let snapshot = model.selectedSnapshot else { return "this folder" }
+        if model.focus == snapshot.rootPath {
+            return snapshot.displayName
+        }
+        return URL(fileURLWithPath: model.focus).lastPathComponent
+    }
+
+    private func activityColor(_ period: FileActivityPeriod) -> Color {
+        let colors: [Color] = [.mint, .cyan, .blue, .orange, .red]
+        return colors[FileActivityPeriod.allCases.firstIndex(of: period) ?? 0]
     }
 }
 
@@ -140,26 +190,29 @@ private struct BreadcrumbView: View {
                         Image(systemName: "chevron.right")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
                     }
                     Button(part.title) {
-                        model.focusPath = part.path
-                        model.searchText = ""
-                        model.selectedEntryID = nil
+                        model.navigate(toPath: part.path)
                     }
                     .buttonStyle(.plain)
                     .font(.caption.weight(part.path == model.focus ? .semibold : .regular))
+                    .foregroundStyle(part.path == model.focus ? .primary : .secondary)
+                    .reliefTooltip(
+                        part.path == model.focus
+                            ? "Current folder"
+                            : "Show \(part.title) in every Explore view."
+                    )
                 }
             }
         }
+        .accessibilityLabel("Current folder path")
     }
 
     private var parts: [BreadcrumbPart] {
         guard let snapshot = model.selectedSnapshot else { return [] }
         let root = snapshot.rootPath
-        var result = [BreadcrumbPart(
-            path: root,
-            title: snapshot.displayName
-        )]
+        var result = [BreadcrumbPart(path: root, title: snapshot.displayName)]
         guard model.focus != root else { return result }
         let suffix = model.focus.dropFirst(root.count).split(separator: "/")
         var path = root
@@ -177,133 +230,248 @@ private struct FileListView: View {
 
     var body: some View {
         @Bindable var model = model
-        Table(entries, selection: $model.selectedEntryID) {
-            TableColumn("Name") { entry in
-                HStack(spacing: 7) {
-                    EntryIcon(entry: entry)
-                    if entry.isDirectory {
-                        Button(entry.name) {
-                            model.navigate(to: entry)
-                        }
-                        .buttonStyle(.plain)
-                    } else {
+        if entries.isEmpty, !model.isSearching {
+            ContentUnavailableView(
+                "No Matching Items",
+                systemImage: "line.3.horizontal.decrease.circle",
+                description: Text("Change the active filters or choose another folder.")
+            )
+        } else {
+            Table(entries, selection: $model.selectedEntryID) {
+                TableColumn("Name") { entry in
+                    HStack(spacing: 7) {
+                        EntryIcon(entry: entry)
                         Text(entry.name)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if entry.isDirectory {
+                            Button {
+                                model.navigate(to: entry)
+                            } label: {
+                                Image(systemName: "chevron.forward")
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.borderless)
+                            .reliefAccessibleControl(
+                                "Open \(entry.name)",
+                                help: "Show this folder in every Explore view."
+                            )
+                        }
                     }
-                }
-                .contextMenu {
-                    Button("Open") { model.open(entry) }
-                    Button("Reveal in Finder") { model.reveal(entry) }
-                    if !entry.isDirectory {
-                        Divider()
-                        Button("Add to Cleanup") { model.cleanupSelection.insert(entry.id) }
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        if entry.isDirectory {
+                            model.navigate(to: entry)
+                        } else {
+                            model.open(entry)
+                        }
                     }
+                    .contextMenu {
+                        if entry.isDirectory {
+                            Button("Open in Relief") { model.navigate(to: entry) }
+                        }
+                        Button(entry.isDirectory ? "Open in Finder" : "Open") { model.open(entry) }
+                        Button("Reveal in Finder") { model.reveal(entry) }
+                        if !entry.isDirectory {
+                            Divider()
+                            Button("Add to Cleanup") { model.cleanupSelection.insert(entry.id) }
+                        }
+                    }
+                    .reliefTooltip(entryTooltip(entry))
                 }
+                .width(min: 240, ideal: 410)
+                TableColumn("Size") { entry in
+                    Text(ByteCountFormatter.relief.string(fromByteCount: entry.effectiveSize))
+                        .monospacedDigit()
+                }
+                .width(min: 85, ideal: 105)
+                TableColumn("Files") { entry in
+                    Text(entry.isDirectory ? entry.descendantFileCount.formatted() : "—")
+                        .monospacedDigit()
+                }
+                .width(70)
+                TableColumn("Kind") { entry in
+                    Text(entry.category.displayName)
+                }
+                .width(90)
+                TableColumn("Modified") { entry in
+                    Text(entry.modifiedAt?.formatted(date: .abbreviated, time: .omitted) ?? "—")
+                }
+                .width(100)
             }
-            .width(min: 240, ideal: 410)
-            TableColumn("Size") { entry in
-                Text(ByteCountFormatter.relief.string(fromByteCount: entry.effectiveSize))
-                    .monospacedDigit()
-            }
-            .width(min: 85, ideal: 105)
-            TableColumn("Files") { entry in
-                Text(entry.isDirectory ? entry.descendantFileCount.formatted() : "—")
-                    .monospacedDigit()
-            }
-            .width(70)
-            TableColumn("Kind") { entry in
-                Text(entry.category.displayName)
-            }
-            .width(90)
-            TableColumn("Modified") { entry in
-                Text(entry.modifiedAt?.formatted(date: .abbreviated, time: .omitted) ?? "—")
-            }
-            .width(100)
+            .alternatingRowBackgrounds(.enabled)
         }
-        .alternatingRowBackgrounds(.enabled)
+    }
+
+    private func entryTooltip(_ entry: FileEntry) -> String {
+        let size = ByteCountFormatter.relief.string(fromByteCount: entry.effectiveSize)
+        if entry.isDirectory {
+            return "\(entry.name) · \(size) · \(entry.descendantFileCount.formatted()) files\nDouble-click to open in Relief."
+        }
+        return "\(entry.name) · \(size)\nDouble-click to open."
+    }
+}
+
+private struct FacetResultsView: View {
+    var title: String
+    var subtitle: String
+    var symbol: String
+    var tint: Color
+    var entries: [FileEntry]
+    var clear: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .foregroundStyle(tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.headline)
+                    Text("\(entries.count.formatted()) matching items · \(subtitle)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Show Overview", action: clear)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 54)
+            .background(.bar)
+            Divider()
+            FileListView(entries: entries)
+        }
     }
 }
 
 private struct TypeBreakdownView: View {
+    @Environment(ReliefAppModel.self) private var model
     var summaries: [CategorySummary]
+    var isLoading: Bool
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                let total = summaries.reduce(0) { $0 + $1.size }
-                ForEach(summaries) { summary in
-                    ReliefCard {
-                        HStack(spacing: 13) {
-                            Image(systemName: summary.category.symbol)
-                                .foregroundStyle(ReliefTheme.color(for: summary.category))
-                                .frame(width: 34, height: 34)
-                                .background(
-                                    ReliefTheme.color(for: summary.category).opacity(0.14),
-                                    in: RoundedRectangle(cornerRadius: 8)
-                                )
-                            VStack(alignment: .leading, spacing: 7) {
-                                HStack {
-                                    Text(summary.category.displayName)
-                                        .font(.headline)
-                                    Spacer()
-                                    Text(ByteCountFormatter.relief.string(fromByteCount: summary.size))
-                                        .font(.headline)
-                                        .monospacedDigit()
-                                    Text("· \(summary.fileCount.formatted())")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+        if isLoading {
+            ProgressView("Analyzing file types…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if summaries.isEmpty {
+            ContentUnavailableView(
+                "No Files in This Folder",
+                systemImage: "doc",
+                description: Text("Choose another folder from the breadcrumb.")
+            )
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    let total = summaries.reduce(0) { $0 + $1.size }
+                    ForEach(summaries) { summary in
+                        Button {
+                            model.categoryFilter = summary.category
+                        } label: {
+                            ReliefCard {
+                                HStack(spacing: 13) {
+                                    Image(systemName: summary.category.symbol)
+                                        .foregroundStyle(ReliefTheme.color(for: summary.category))
+                                        .frame(width: 34, height: 34)
+                                        .background(
+                                            ReliefTheme.color(for: summary.category).opacity(0.14),
+                                            in: RoundedRectangle(cornerRadius: 8)
+                                        )
+                                    VStack(alignment: .leading, spacing: 7) {
+                                        HStack {
+                                            Text(summary.category.displayName)
+                                                .font(.headline)
+                                            Spacer()
+                                            Text(ByteCountFormatter.relief.string(fromByteCount: summary.size))
+                                                .font(.headline)
+                                                .monospacedDigit()
+                                            Text("· \(summary.fileCount.formatted())")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                            Image(systemName: "chevron.forward")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                        SizeBar(
+                                            value: summary.size,
+                                            total: total,
+                                            color: ReliefTheme.color(for: summary.category)
+                                        )
+                                    }
                                 }
-                                SizeBar(
-                                    value: summary.size,
-                                    total: total,
-                                    color: ReliefTheme.color(for: summary.category)
-                                )
                             }
                         }
+                        .buttonStyle(.plain)
+                        .reliefTooltip(
+                            "Show \(summary.fileCount.formatted()) \(summary.category.displayName.lowercased()) in this folder and its descendants."
+                        )
                     }
                 }
+                .padding(18)
             }
-            .padding(18)
         }
     }
 }
 
-private struct AgeBreakdownView: View {
+private struct ActivityBreakdownView: View {
+    @Environment(ReliefAppModel.self) private var model
     var buckets: [AgeBucket]
+    var isLoading: Bool
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                let total = buckets.reduce(0) { $0 + $1.size }
-                ForEach(Array(buckets.enumerated()), id: \.element.id) { index, bucket in
-                    ReliefCard {
-                        HStack(spacing: 14) {
-                            Image(systemName: "clock.fill")
-                                .foregroundStyle(ageColor(index))
-                                .frame(width: 34, height: 34)
-                                .background(ageColor(index).opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-                            VStack(alignment: .leading, spacing: 7) {
-                                HStack {
-                                    Text(bucket.title)
-                                        .font(.headline)
-                                    Spacer()
-                                    Text(ByteCountFormatter.relief.string(fromByteCount: bucket.size))
-                                        .font(.headline)
-                                        .monospacedDigit()
-                                    Text("· \(bucket.fileCount.formatted())")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+        if isLoading {
+            ProgressView("Analyzing file activity…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    let total = buckets.reduce(0) { $0 + $1.size }
+                    ForEach(Array(buckets.enumerated()), id: \.element.id) { index, bucket in
+                        Button {
+                            model.activityFilter = bucket.period
+                        } label: {
+                            ReliefCard {
+                                HStack(spacing: 14) {
+                                    Image(systemName: "clock.fill")
+                                        .foregroundStyle(activityColor(index))
+                                        .frame(width: 34, height: 34)
+                                        .background(
+                                            activityColor(index).opacity(0.14),
+                                            in: RoundedRectangle(cornerRadius: 8)
+                                        )
+                                    VStack(alignment: .leading, spacing: 7) {
+                                        HStack {
+                                            Text(bucket.title)
+                                                .font(.headline)
+                                            Spacer()
+                                            Text(ByteCountFormatter.relief.string(fromByteCount: bucket.size))
+                                                .font(.headline)
+                                                .monospacedDigit()
+                                            Text("· \(bucket.fileCount.formatted())")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                            Image(systemName: "chevron.forward")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                        SizeBar(value: bucket.size, total: total, color: activityColor(index))
+                                    }
                                 }
-                                SizeBar(value: bucket.size, total: total, color: ageColor(index))
                             }
                         }
+                        .buttonStyle(.plain)
+                        .disabled(bucket.fileCount == 0)
+                        .opacity(bucket.fileCount == 0 ? 0.55 : 1)
+                        .reliefTooltip(
+                            "Show \(bucket.fileCount.formatted()) files modified in \(bucket.title.lowercased())."
+                        )
                     }
                 }
+                .padding(18)
             }
-            .padding(18)
         }
     }
 
-    private func ageColor(_ index: Int) -> Color {
+    private func activityColor(_ index: Int) -> Color {
         [.mint, .cyan, .blue, .orange, .red][min(index, 4)]
     }
 }
@@ -332,16 +500,28 @@ private struct EntryInspector: View {
                     Image(systemName: "xmark")
                 }
                 .buttonStyle(.plain)
-                .help("Close Inspector")
+                .reliefAccessibleControl("Close Inspector")
             }
             Divider()
-            InspectorRow(title: "On disk", value: ByteCountFormatter.relief.string(fromByteCount: entry.effectiveSize))
-            InspectorRow(title: "Logical", value: ByteCountFormatter.relief.string(fromByteCount: entry.logicalSize))
+            InspectorRow(
+                title: "On disk",
+                value: ByteCountFormatter.relief.string(fromByteCount: entry.effectiveSize)
+            )
+            InspectorRow(
+                title: "Logical",
+                value: ByteCountFormatter.relief.string(fromByteCount: entry.logicalSize)
+            )
             if entry.isDirectory {
                 InspectorRow(title: "Files", value: entry.descendantFileCount.formatted())
             }
-            InspectorRow(title: "Modified", value: entry.modifiedAt?.formatted(date: .abbreviated, time: .shortened) ?? "Unknown")
-            InspectorRow(title: "Created", value: entry.createdAt?.formatted(date: .abbreviated, time: .shortened) ?? "Unknown")
+            InspectorRow(
+                title: "Modified",
+                value: entry.modifiedAt?.formatted(date: .abbreviated, time: .shortened) ?? "Unknown"
+            )
+            InspectorRow(
+                title: "Created",
+                value: entry.createdAt?.formatted(date: .abbreviated, time: .shortened) ?? "Unknown"
+            )
             VStack(alignment: .leading, spacing: 4) {
                 Text("Path")
                     .font(.caption.weight(.medium))
@@ -351,8 +531,17 @@ private struct EntryInspector: View {
                     .textSelection(.enabled)
             }
             Spacer()
+            if entry.isDirectory {
+                Button {
+                    model.navigate(to: entry)
+                } label: {
+                    Label("Open in Relief", systemImage: "arrow.forward")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+            }
             HStack {
-                Button("Open") { model.open(entry) }
+                Button(entry.isDirectory ? "Open in Finder" : "Open") { model.open(entry) }
                 Button("Reveal") { model.reveal(entry) }
             }
             if !entry.isDirectory {

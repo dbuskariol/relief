@@ -276,6 +276,27 @@ struct SnapshotStoreTests {
         #expect(try await store.summaries().isEmpty)
     }
 
+    @Test("Oversized legacy snapshots never decode during summary listing")
+    func oversizedLegacySnapshotRequiresRescan() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SnapshotStore(directory: directory, legacyMigrationByteLimit: 1)
+        let snapshot = ScanSnapshot.demo()
+        _ = try await store.save(snapshot)
+        try FileManager.default.removeItem(
+            at: directory
+                .appendingPathComponent(snapshot.id.uuidString)
+                .appendingPathExtension("reliefsummary")
+        )
+
+        let summaries = try await store.summaries()
+        #expect(summaries.count == 1)
+        #expect(summaries[0].availability == .requiresRescan)
+        await #expect(throws: ReliefError.self) {
+            try await store.load(id: snapshot.id)
+        }
+    }
+
     @Test("Rules and cleanup history persist atomically")
     func ruleStoreRoundTrip() async throws {
         let directory = try makeTemporaryDirectory()

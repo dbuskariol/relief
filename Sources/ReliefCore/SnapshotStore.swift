@@ -4,9 +4,13 @@ public actor SnapshotStore {
     private let directory: URL
     private let encoder: PropertyListEncoder
     private let decoder = PropertyListDecoder()
+    private let legacyMigrationByteLimit: Int64
 
-    public init(directory: URL? = nil) {
+    public init(directory: URL? = nil, legacyMigrationByteLimit: Int64? = nil) {
         self.directory = directory ?? Self.defaultDirectory
+        let physicalMemory = Int64(clamping: ProcessInfo.processInfo.physicalMemory)
+        self.legacyMigrationByteLimit = legacyMigrationByteLimit
+            ?? min(max(physicalMemory / 32, 64 * 1_024 * 1_024), 512 * 1_024 * 1_024)
         encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
     }
@@ -23,11 +27,21 @@ public actor SnapshotStore {
         let data = try encoder.encode(snapshot)
         let destination = url(for: snapshot.id)
         try data.write(to: destination, options: [.atomic, .completeFileProtection])
-        return snapshot.summary(storageBytes: Int64(data.count))
+        let summary = snapshot.summary(storageBytes: Int64(data.count))
+        try encoder.encode(summary).write(
+            to: summaryURL(for: snapshot.id),
+            options: [.atomic, .completeFileProtection]
+        )
+        return summary
     }
 
     public func load(id: UUID) throws -> ScanSnapshot {
-        let data = try Data(contentsOf: url(for: id), options: .mappedIfSafe)
+        let scanURL = url(for: id)
+        if !FileManager.default.fileExists(atPath: summaryURL(for: id).path),
+           try fileSize(at: scanURL) > legacyMigrationByteLimit {
+            throw ReliefError.snapshotRequiresRescan
+        }
+        let data = try Data(contentsOf: scanURL, options: .mappedIfSafe)
         let snapshot = try decoder.decode(ScanSnapshot.self, from: data)
         guard snapshot.id == id, snapshot.rootEntry != nil else {
             throw ReliefError.invalidSnapshot
@@ -41,33 +55,77 @@ public actor SnapshotStore {
         }
         let urls = try FileManager.default.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.fileSizeKey],
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         )
-        return urls
-            .filter { $0.pathExtension == "reliefscan" }
-            .compactMap { url in
-                guard
-                    let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-                    let snapshot = try? decoder.decode(ScanSnapshot.self, from: data)
-                else {
-                    return nil
-                }
-                return snapshot.summary(storageBytes: Int64(data.count))
+        var summaries: [ScanSummary] = []
+        for url in urls.filter({ $0.pathExtension == "reliefscan" }) {
+            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else {
+                continue
             }
-            .sorted { $0.finishedAt > $1.finishedAt }
+            let storageBytes = (try? fileSize(at: url)) ?? 0
+            let companionURL = summaryURL(for: id)
+            if let data = try? Data(contentsOf: companionURL, options: .mappedIfSafe),
+               var summary = try? decoder.decode(ScanSummary.self, from: data),
+               summary.id == id {
+                summary.storageBytes = storageBytes
+                summaries.append(summary)
+                continue
+            }
+
+            if storageBytes > legacyMigrationByteLimit {
+                let values = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+                summaries.append(ScanSummary(
+                    id: id,
+                    rootPath: "Run a fresh scan for accurate totals",
+                    volumeName: nil,
+                    startedAt: values?.contentModificationDate ?? .distantPast,
+                    finishedAt: values?.contentModificationDate ?? .distantPast,
+                    totalSize: 0,
+                    fileCount: 0,
+                    issueCount: 0,
+                    storageBytes: storageBytes,
+                    availability: .requiresRescan
+                ))
+                continue
+            }
+
+            guard
+                let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                let snapshot = try? decoder.decode(ScanSnapshot.self, from: data)
+            else {
+                continue
+            }
+            let summary = snapshot.summary(storageBytes: storageBytes)
+            try? encoder.encode(summary).write(
+                to: companionURL,
+                options: [.atomic, .completeFileProtection]
+            )
+            summaries.append(summary)
+        }
+        return summaries.sorted { $0.finishedAt > $1.finishedAt }
     }
 
     public func delete(id: UUID) throws {
-        let destination = url(for: id)
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
+        for destination in [url(for: id), summaryURL(for: id)] {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
         }
     }
 
     private func url(for id: UUID) -> URL {
         directory.appendingPathComponent(id.uuidString, isDirectory: false)
             .appendingPathExtension("reliefscan")
+    }
+
+    private func summaryURL(for id: UUID) -> URL {
+        directory.appendingPathComponent(id.uuidString, isDirectory: false)
+            .appendingPathExtension("reliefsummary")
+    }
+
+    private func fileSize(at url: URL) throws -> Int64 {
+        Int64(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
     }
 }
 
@@ -114,4 +172,3 @@ public actor RuleStore {
         try encoder.encode(history).write(to: historyURL, options: [.atomic, .completeFileProtection])
     }
 }
-

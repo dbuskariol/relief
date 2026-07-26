@@ -8,6 +8,7 @@ struct SettingsView: View {
     @AppStorage("showsMenuBarExtra") private var showsMenuBarExtra = true
     @AppStorage("scanIncludesHidden") private var scanIncludesHidden = true
     @AppStorage("scanPackages") private var scanPackages = true
+    @AppStorage("interface.show-tooltips") private var showsTooltips = true
 
     var body: some View {
         @Bindable var model = model
@@ -93,6 +94,13 @@ struct SettingsView: View {
                     detail: "Start scans and control an active scan without opening the main window.",
                     systemImage: "menubar.rectangle",
                     isOn: $showsMenuBarExtra
+                )
+                SettingsDivider()
+                SettingsToggleRow(
+                    title: "Show button and file tooltips",
+                    detail: "Show concise Reccy-style help after pointing at controls, file rows, and treemap blocks.",
+                    systemImage: "info.bubble",
+                    isOn: $showsTooltips
                 )
             }
 

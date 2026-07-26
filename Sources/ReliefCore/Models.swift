@@ -6,6 +6,7 @@ public enum ReliefError: LocalizedError, Sendable {
     case unsafeCleanupPath(String)
     case changedSinceScan(String)
     case missingBookmark(String)
+    case snapshotRequiresRescan
 
     public var errorDescription: String? {
         switch self {
@@ -19,6 +20,8 @@ public enum ReliefError: LocalizedError, Sendable {
             "\(path) changed after it was scanned. Scan again before cleaning it."
         case let .missingBookmark(path):
             "Relief no longer has access to \(path). Select the folder again."
+        case .snapshotRequiresRescan:
+            "This scan was saved by an earlier Relief scanner and is too large to migrate safely. Run a fresh scan to rebuild accurate totals."
         }
     }
 }
@@ -301,6 +304,11 @@ public struct ScanSnapshot: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+public enum SavedScanAvailability: String, Codable, Sendable {
+    case ready
+    case requiresRescan
+}
+
 public struct ScanSummary: Codable, Hashable, Identifiable, Sendable {
     public var id: UUID
     public var rootPath: String
@@ -311,6 +319,7 @@ public struct ScanSummary: Codable, Hashable, Identifiable, Sendable {
     public var fileCount: Int
     public var issueCount: Int
     public var storageBytes: Int64
+    public var availability: SavedScanAvailability
 
     public init(
         id: UUID,
@@ -321,7 +330,8 @@ public struct ScanSummary: Codable, Hashable, Identifiable, Sendable {
         totalSize: Int64,
         fileCount: Int,
         issueCount: Int,
-        storageBytes: Int64
+        storageBytes: Int64,
+        availability: SavedScanAvailability = .ready
     ) {
         self.id = id
         self.rootPath = rootPath
@@ -332,9 +342,13 @@ public struct ScanSummary: Codable, Hashable, Identifiable, Sendable {
         self.fileCount = fileCount
         self.issueCount = issueCount
         self.storageBytes = storageBytes
+        self.availability = availability
     }
 
     public var displayName: String {
+        if availability == .requiresRescan {
+            return "Earlier Relief scan"
+        }
         if rootPath == "/" {
             return volumeName ?? "Startup Volume"
         }

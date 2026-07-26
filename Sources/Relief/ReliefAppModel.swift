@@ -34,7 +34,7 @@ enum ExploreViewMode: String, CaseIterable, Identifiable {
     case treemap = "Treemap"
     case list = "List"
     case types = "Types"
-    case age = "Age"
+    case activity = "Activity"
 
     var id: String { rawValue }
     var symbol: String {
@@ -42,7 +42,7 @@ enum ExploreViewMode: String, CaseIterable, Identifiable {
         case .treemap: "square.grid.3x3.fill"
         case .list: "list.bullet"
         case .types: "chart.bar.xaxis"
-        case .age: "clock"
+        case .activity: "clock.arrow.circlepath"
         }
     }
 }
@@ -167,6 +167,21 @@ private struct SnapshotComputedState: Sendable {
     }
 }
 
+private struct ScopeComputedState: Sendable {
+    var categorySummaries: [CategorySummary]
+    var activityBuckets: [AgeBucket]
+
+    static let empty = ScopeComputedState(categorySummaries: [], activityBuckets: [])
+
+    static func make(for snapshot: ScanSnapshot, scopePath: String, now: Date = .now) -> ScopeComputedState {
+        let analyzer = ScanAnalyzer()
+        return ScopeComputedState(
+            categorySummaries: analyzer.categorySummaries(in: snapshot, under: scopePath),
+            activityBuckets: analyzer.ageBuckets(in: snapshot, under: scopePath, now: now)
+        )
+    }
+}
+
 @MainActor
 @Observable
 final class ReliefAppModel {
@@ -179,18 +194,37 @@ final class ReliefAppModel {
     var scanLifecycle: ScanLifecycleState = .idle
     var fullDiskAccessStatus = FullDiskAccessProbe().check()
     var isLoadingSnapshot = false
-    var focusPath: String?
+    var focusPath: String? {
+        didSet {
+            guard oldValue != focusPath else { return }
+            selectedEntryID = nil
+            scheduleSearch()
+            scheduleScopeAnalysis()
+        }
+    }
     var searchText = "" {
         didSet { scheduleSearch() }
     }
     var categoryFilter: FileCategory? {
-        didSet { scheduleSearch() }
+        didSet {
+            selectedEntryID = nil
+            scheduleSearch()
+        }
+    }
+    var activityFilter: FileActivityPeriod? {
+        didSet {
+            selectedEntryID = nil
+            scheduleSearch()
+        }
     }
     var minimumSizeFilter: Int64 = 0 {
         didSet { scheduleSearch() }
     }
     var searchResults: [FileEntry] = []
     var isSearching = false
+    var scopeCategorySummaries: [CategorySummary] = []
+    var scopeActivityBuckets: [AgeBucket] = []
+    var isAnalyzingScope = false
     var selectedEntryID: UUID?
     var cleanupSelection: Set<UUID> = []
     var duplicateGroups: [DuplicateGroup] = []
@@ -216,6 +250,7 @@ final class ReliefAppModel {
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var scopeAnalysisTask: Task<Void, Never>?
     @ObservationIgnored private var computedState = SnapshotComputedState.empty
 
     init() {
@@ -238,6 +273,7 @@ final class ReliefAppModel {
         loadTask?.cancel()
         previewTask?.cancel()
         searchTask?.cancel()
+        scopeAnalysisTask?.cancel()
     }
 
     var focus: String {
@@ -260,6 +296,7 @@ final class ReliefAppModel {
         guard let snapshot = selectedSnapshot else { return [] }
         if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || categoryFilter != nil
+            || activityFilter != nil
             || minimumSizeFilter > 0 {
             return searchResults
         }
@@ -521,18 +558,30 @@ final class ReliefAppModel {
     func navigate(to entry: FileEntry) {
         selectedEntryID = entry.id
         if entry.isDirectory {
-            focusPath = entry.path
-            searchText = ""
-            categoryFilter = nil
-            selectedEntryID = nil
+            navigate(toPath: entry.path)
         }
+    }
+
+    func navigate(toPath path: String) {
+        guard let snapshot = selectedSnapshot else { return }
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        guard standardized == snapshot.rootPath
+                || standardized.hasPrefix(snapshot.rootPath == "/" ? "/" : snapshot.rootPath + "/")
+        else {
+            return
+        }
+        searchText = ""
+        categoryFilter = nil
+        activityFilter = nil
+        minimumSizeFilter = 0
+        focusPath = standardized
+        selectedEntryID = nil
     }
 
     func navigateUp() {
         guard let snapshot = selectedSnapshot, focus != snapshot.rootPath else { return }
         let parent = URL(fileURLWithPath: focus).deletingLastPathComponent().path
-        focusPath = parent.hasPrefix(snapshot.rootPath) ? parent : snapshot.rootPath
-        selectedEntryID = nil
+        navigate(toPath: parent.hasPrefix(snapshot.rootPath) ? parent : snapshot.rootPath)
     }
 
     func reveal(_ entry: FileEntry) {
@@ -760,14 +809,16 @@ final class ReliefAppModel {
         searchTask?.cancel()
         selectedSnapshot = snapshot
         computedState = computed
-        focusPath = snapshot.rootPath
         searchText = ""
         categoryFilter = nil
+        activityFilter = nil
         minimumSizeFilter = 0
         searchResults = []
         selectedEntryID = nil
         cleanupSelection = []
         duplicateGroups = []
+        focusPath = snapshot.rootPath
+        scheduleScopeAnalysis()
     }
 
     private func finishScan(id: UUID) {
@@ -787,9 +838,12 @@ final class ReliefAppModel {
         }
         let query = searchText
         let category = categoryFilter
+        let activityPeriod = activityFilter
         let minimumSize = minimumSizeFilter
+        let scopePath = focus
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || category != nil
+                || activityPeriod != nil
                 || minimumSize > 0
         else {
             searchResults = []
@@ -806,12 +860,42 @@ final class ReliefAppModel {
                     query,
                     in: snapshot,
                     minimumSize: minimumSize,
-                    category: category
+                    category: category,
+                    activityPeriod: activityPeriod,
+                    scopePath: scopePath
                 )
             }.value
             guard let self, !Task.isCancelled else { return }
             self.searchResults = results
             self.isSearching = false
+        }
+    }
+
+    private func scheduleScopeAnalysis() {
+        scopeAnalysisTask?.cancel()
+        guard let snapshot = selectedSnapshot else {
+            scopeCategorySummaries = []
+            scopeActivityBuckets = []
+            isAnalyzingScope = false
+            return
+        }
+        let scopePath = focus
+        if scopePath == snapshot.rootPath {
+            scopeCategorySummaries = computedState.categorySummaries
+            scopeActivityBuckets = computedState.ageBuckets
+            isAnalyzingScope = false
+            return
+        }
+
+        isAnalyzingScope = true
+        scopeAnalysisTask = Task { [weak self] in
+            let state = await Task.detached(priority: .userInitiated) {
+                ScopeComputedState.make(for: snapshot, scopePath: scopePath)
+            }.value
+            guard let self, !Task.isCancelled, self.focus == scopePath else { return }
+            self.scopeCategorySummaries = state.categorySummaries
+            self.scopeActivityBuckets = state.activityBuckets
+            self.isAnalyzingScope = false
         }
     }
 
