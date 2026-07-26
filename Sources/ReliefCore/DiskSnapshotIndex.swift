@@ -208,7 +208,26 @@ public actor DiskSnapshotIndex {
         return try Self.readEntries(from: statement)
     }
 
-    public func categorySummaries(under scopePath: String) throws -> [CategorySummary] {
+    public func categorySummaries(
+        under scopePath: String,
+        activityPeriod: FileActivityPeriod? = nil,
+        now: Date = .now
+    ) throws -> [CategorySummary] {
+        var clauses = ["(e.flags & 1) = 0"]
+        var dateValues: [Double] = []
+        if let activityPeriod {
+            let range = Self.dateRange(for: activityPeriod, now: now)
+            if let newerThan = range.newerThan {
+                clauses.append("COALESCE(e.modified_at, ?) >= ?")
+                dateValues.append(now.timeIntervalSinceReferenceDate)
+                dateValues.append(newerThan.timeIntervalSinceReferenceDate)
+            }
+            if let olderThan = range.olderThan {
+                clauses.append("COALESCE(e.modified_at, ?) < ?")
+                dateValues.append(now.timeIntervalSinceReferenceDate)
+                dateValues.append(olderThan.timeIntervalSinceReferenceDate)
+            }
+        }
         let statement = try reader().prepare(
             """
             WITH RECURSIVE subtree(row_id) AS (
@@ -222,12 +241,15 @@ public actor DiskSnapshotIndex {
             SELECT e.category, SUM(e.allocated_size), COUNT(*)
             FROM entries AS e
             JOIN subtree ON subtree.row_id = e.row_id
-            WHERE (e.flags & 1) = 0
+            WHERE \(clauses.joined(separator: " AND "))
             GROUP BY e.category
             ORDER BY SUM(e.allocated_size) DESC
             """
         )
         try statement.bindText(scopePath, at: 1)
+        for (offset, value) in dateValues.enumerated() {
+            try statement.bindDouble(value, at: Int32(offset + 2))
+        }
         var values: [CategorySummary] = []
         while try statement.stepRow() {
             let categoryIndex = Int(statement.int64(at: 0))
@@ -247,6 +269,7 @@ public actor DiskSnapshotIndex {
 
     public func ageBuckets(
         under scopePath: String,
+        category: FileCategory? = nil,
         now: Date = .now
     ) throws -> [AgeBucket] {
         let day: TimeInterval = 86_400
@@ -277,6 +300,7 @@ public actor DiskSnapshotIndex {
             FROM entries AS e
             JOIN subtree ON subtree.row_id = e.row_id
             WHERE (e.flags & 1) = 0
+                \(category == nil ? "" : "AND e.category = ?")
             GROUP BY period
             """
         )
@@ -286,6 +310,10 @@ public actor DiskSnapshotIndex {
             let start = Int32(2 + offset * 2)
             try statement.bindDouble(fallback, at: start)
             try statement.bindDouble(threshold, at: start + 1)
+        }
+        if let category,
+           let categoryIndex = FileCategory.allCases.firstIndex(of: category) {
+            try statement.bindInt64(Int64(categoryIndex), at: 10)
         }
         var values = FileActivityPeriod.allCases.map {
             AgeBucket(period: $0, size: 0, fileCount: 0)

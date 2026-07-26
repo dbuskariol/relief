@@ -2,11 +2,6 @@ import Foundation
 import os
 
 public actor SnapshotStore {
-    private struct EncodedChunk: Sendable {
-        var index: Int
-        var data: Data
-    }
-
     private struct ChunkDescriptor: Sendable {
         var index: Int
         var range: Range<Int>
@@ -104,86 +99,6 @@ public actor SnapshotStore {
             options: [.atomic, .completeFileProtection]
         )
         return summary
-    }
-
-    private func writeEntryChunks(
-        _ entries: [FileEntry],
-        to handle: FileHandle,
-        progress: (@Sendable (SnapshotSaveProgress) async -> Void)?
-    ) async throws {
-        guard !entries.isEmpty else { throw ReliefError.invalidSnapshot }
-        let chunkCount = (entries.count + Self.entryChunkSize - 1) / Self.entryChunkSize
-        let processorCount = ProcessInfo.processInfo.activeProcessorCount
-        let concurrency = min(max(processorCount / 2, 2), 8, chunkCount)
-        var lastProgressAt = ContinuousClock.now
-        let clock = ContinuousClock()
-        let startedAt = clock.now
-
-        try await withThrowingTaskGroup(of: EncodedChunk.self) { group in
-            var nextToSchedule = 0
-            var nextToWrite = 0
-            var pending: [Int: EncodedChunk] = [:]
-            pending.reserveCapacity(concurrency)
-
-            while nextToSchedule < concurrency {
-                let chunkIndex = nextToSchedule
-                group.addTask(priority: .userInitiated) {
-                    try Self.encodeChunk(entries, at: chunkIndex)
-                }
-                nextToSchedule += 1
-            }
-
-            while let encoded = try await group.next() {
-                try Task.checkCancellation()
-                pending[encoded.index] = encoded
-                while let contiguous = pending.removeValue(forKey: nextToWrite) {
-                    try handle.write(contentsOf: Self.encodedUInt64(UInt64(contiguous.data.count)))
-                    try handle.write(contentsOf: contiguous.data)
-                    nextToWrite += 1
-
-                    let now = clock.now
-                    if now - lastProgressAt >= .milliseconds(100)
-                        || nextToWrite == chunkCount {
-                        lastProgressAt = now
-                        await progress?(
-                            SnapshotSaveProgress(
-                                writtenEntries: min(
-                                    nextToWrite * Self.entryChunkSize,
-                                    entries.count
-                                ),
-                                totalEntries: entries.count,
-                                elapsed: Self.seconds(startedAt.duration(to: now))
-                            )
-                        )
-                    }
-                }
-
-                if nextToSchedule < chunkCount {
-                    let chunkIndex = nextToSchedule
-                    group.addTask(priority: .userInitiated) {
-                        try Self.encodeChunk(entries, at: chunkIndex)
-                    }
-                    nextToSchedule += 1
-                }
-            }
-        }
-    }
-
-    private static func encodeChunk(
-        _ entries: [FileEntry],
-        at chunkIndex: Int
-    ) throws -> EncodedChunk {
-        try Task.checkCancellation()
-        let start = chunkIndex * entryChunkSize
-        let end = min(start + entryChunkSize, entries.count)
-        guard start < end else { throw ReliefError.invalidSnapshot }
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        let data = try encoder.encode(Array(entries[start..<end]))
-        guard data.count <= maximumChunkBytes else {
-            throw ReliefError.invalidSnapshot
-        }
-        return EncodedChunk(index: chunkIndex, data: data)
     }
 
     public func load(
@@ -491,19 +406,6 @@ public actor SnapshotStore {
             throw ReliefError.invalidSnapshot
         }
         return Int(value)
-    }
-
-    private static func encodedUInt64(_ value: UInt64) -> Data {
-        Data([
-            UInt8((value >> 56) & 0xff),
-            UInt8((value >> 48) & 0xff),
-            UInt8((value >> 40) & 0xff),
-            UInt8((value >> 32) & 0xff),
-            UInt8((value >> 24) & 0xff),
-            UInt8((value >> 16) & 0xff),
-            UInt8((value >> 8) & 0xff),
-            UInt8(value & 0xff),
-        ])
     }
 
     private static func seconds(_ duration: Duration) -> TimeInterval {

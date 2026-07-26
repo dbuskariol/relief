@@ -296,7 +296,7 @@ struct ScanControlTests {
 
 @Suite("Snapshot persistence")
 struct SnapshotStoreTests {
-    @Test("Binary snapshots round-trip and summarize")
+    @Test("SQLite snapshots round-trip and summarize")
     func roundTrip() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -347,7 +347,7 @@ struct SnapshotStoreTests {
         }
     }
 
-    @Test("Streamed snapshots round-trip across multiple bounded chunks")
+    @Test("Large SQLite snapshots report bounded save and load progress")
     func multiChunkSnapshot() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -415,10 +415,20 @@ struct SnapshotStoreTests {
         #expect(try await index.categorySummaries(
             under: snapshot.rootPath
         ).first?.category == .movie)
+        #expect(try await index.categorySummaries(
+            under: snapshot.rootPath,
+            activityPeriod: .overAYear,
+            now: now
+        ).map(\.category) == [.movie])
         #expect(try await index.ageBuckets(
             under: snapshot.rootPath,
             now: now
         ) == ScanAnalyzer().ageBuckets(in: snapshot, now: now))
+        #expect(try await index.ageBuckets(
+            under: snapshot.rootPath,
+            category: .archive,
+            now: now
+        ).first(where: { $0.period == .oneToSixMonths })?.size == 17_000_000_000)
         #expect(try await index.largestFiles(limit: 1).first?.name == "Archive.mov")
         let expectedOverview = ScanOverview(
             index: ScanIndex.make(for: snapshot, now: snapshot.finishedAt)

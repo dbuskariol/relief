@@ -82,9 +82,9 @@ struct ExploreView: View {
 
     private var snapshotLoadingTitle: String {
         guard let progress = model.snapshotLoadProgress else {
-            return "Opening saved scan…"
+            return "\(model.snapshotLoadStage)…"
         }
-        return "Opening saved scan · \(Int((progress.fractionCompleted * 100).rounded()))%"
+        return "\(model.snapshotLoadStage) · \(Int((progress.fractionCompleted * 100).rounded()))%"
     }
 
     private var exploreToolbar: some View {

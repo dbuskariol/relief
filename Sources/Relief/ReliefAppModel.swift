@@ -122,11 +122,45 @@ private struct ScopeComputedState: Sendable {
 
     static let empty = ScopeComputedState(categorySummaries: [], activityBuckets: [])
 
-    static func make(for snapshot: ScanSnapshot, scopePath: String, now: Date = .now) -> ScopeComputedState {
-        let analyzer = ScanAnalyzer()
+    static func make(
+        for snapshot: ScanSnapshot,
+        scopePath: String,
+        category: FileCategory?,
+        activityPeriod: FileActivityPeriod?,
+        now: Date = .now
+    ) -> ScopeComputedState {
+        let periods = FileActivityPeriod.allCases
+        var categories: [FileCategory: (size: Int64, count: Int)] = [:]
+        var activity = periods.map { AgeBucket(period: $0, size: 0, fileCount: 0) }
+        for entry in snapshot.entries where !entry.isDirectory {
+            let insideScope = scopePath == "/"
+                ? entry.path.hasPrefix("/")
+                : entry.path == scopePath || entry.path.hasPrefix(scopePath + "/")
+            guard insideScope else { continue }
+            let modifiedAt = entry.modifiedAt ?? snapshot.finishedAt
+            if activityPeriod == nil || activityPeriod?.contains(modifiedAt, now: now) == true {
+                let current = categories[entry.category, default: (0, 0)]
+                categories[entry.category] = (
+                    current.size + entry.effectiveSize,
+                    current.count + 1
+                )
+            }
+            if category == nil || category == entry.category,
+               let index = periods.firstIndex(where: { $0.contains(modifiedAt, now: now) }) {
+                activity[index].size += entry.effectiveSize
+                activity[index].fileCount += 1
+            }
+        }
         return ScopeComputedState(
-            categorySummaries: analyzer.categorySummaries(in: snapshot, under: scopePath),
-            activityBuckets: analyzer.ageBuckets(in: snapshot, under: scopePath, now: now)
+            categorySummaries: categories.map { category, value in
+                CategorySummary(
+                    category: category,
+                    size: value.size,
+                    fileCount: value.count
+                )
+            }
+            .sorted { $0.size > $1.size },
+            activityBuckets: activity
         )
     }
 }
@@ -161,6 +195,7 @@ final class ReliefAppModel {
     var scanLifecycle: ScanLifecycleState = .idle
     var fullDiskAccessStatus = FullDiskAccessProbe().check()
     var isLoadingSnapshot = false
+    var snapshotLoadStage = "Opening saved scan"
     var snapshotLoadProgress: SnapshotLoadProgress?
     var focusPath: String? {
         didSet {
@@ -566,6 +601,7 @@ final class ReliefAppModel {
     func openSnapshot(id: UUID, section: AppSection = .explore) {
         loadTask?.cancel()
         isLoadingSnapshot = true
+        snapshotLoadStage = "Opening saved scan"
         snapshotLoadProgress = nil
         loadTask = Task { [weak self] in
             guard let self else { return }
@@ -575,6 +611,7 @@ final class ReliefAppModel {
                     guard !Task.isCancelled else { return }
                     self.apply(disk: index, presentation: presentation)
                     self.isLoadingSnapshot = false
+                    self.snapshotLoadStage = "Opening saved scan"
                     self.snapshotLoadProgress = nil
                     self.selectedSection = section
                     return
@@ -586,15 +623,35 @@ final class ReliefAppModel {
                     }
                 }
                 guard !Task.isCancelled else { return }
-                let computed = await Task.detached(priority: .userInitiated) {
-                    SnapshotComputedState.make(for: snapshot)
-                }.value
-                self.apply(snapshot: snapshot, computed: computed)
+                self.snapshotLoadStage = "Optimizing saved scan once"
+                self.snapshotLoadProgress = SnapshotLoadProgress(
+                    loadedEntries: 0,
+                    totalEntries: snapshot.entries.count
+                )
+                _ = try await self.snapshotStore.save(snapshot) { progress in
+                    await MainActor.run {
+                        guard self.isLoadingSnapshot else { return }
+                        self.snapshotLoadProgress = SnapshotLoadProgress(
+                            loadedEntries: progress.writtenEntries,
+                            totalEntries: progress.totalEntries,
+                            elapsed: progress.elapsed
+                        )
+                    }
+                }
+                guard !Task.isCancelled,
+                      let index = try await self.snapshotStore.diskIndex(id: id)
+                else {
+                    return
+                }
+                let presentation = try await DiskPresentationState.load(from: index)
+                self.apply(disk: index, presentation: presentation)
                 self.isLoadingSnapshot = false
+                self.snapshotLoadStage = "Opening saved scan"
                 self.snapshotLoadProgress = nil
                 self.selectedSection = section
             } catch {
                 self.isLoadingSnapshot = false
+                self.snapshotLoadStage = "Opening saved scan"
                 self.snapshotLoadProgress = nil
                 self.errorMessage = error.localizedDescription
             }
@@ -1093,7 +1150,9 @@ final class ReliefAppModel {
             return
         }
         let scopePath = focus
-        if scopePath == metadata.rootPath {
+        let category = categoryFilter
+        let activityPeriod = activityFilter
+        if scopePath == metadata.rootPath, category == nil, activityPeriod == nil {
             scopeCategorySummaries = categorySummaries
             scopeActivityBuckets = ageBuckets
             isAnalyzingScope = false
@@ -1104,8 +1163,14 @@ final class ReliefAppModel {
         if let index = selectedDiskIndex {
             scopeAnalysisTask = Task { [weak self] in
                 do {
-                    async let categories = index.categorySummaries(under: scopePath)
-                    async let activity = index.ageBuckets(under: scopePath)
+                    async let categories = index.categorySummaries(
+                        under: scopePath,
+                        activityPeriod: activityPeriod
+                    )
+                    async let activity = index.ageBuckets(
+                        under: scopePath,
+                        category: category
+                    )
                     let state = try await ScopeComputedState(
                         categorySummaries: categories,
                         activityBuckets: activity
@@ -1132,7 +1197,12 @@ final class ReliefAppModel {
         }
         scopeAnalysisTask = Task { [weak self] in
             let state = await Task.detached(priority: .userInitiated) {
-                ScopeComputedState.make(for: snapshot, scopePath: scopePath)
+                ScopeComputedState.make(
+                    for: snapshot,
+                    scopePath: scopePath,
+                    category: category,
+                    activityPeriod: activityPeriod
+                )
             }.value
             guard let self, !Task.isCancelled, self.focus == scopePath else { return }
             self.scopeCategorySummaries = state.categorySummaries
