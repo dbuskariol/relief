@@ -119,18 +119,30 @@ public struct FileScanner: Sendable {
 
         try Task.checkCancellation()
         try await control.checkpoint()
+        await progress?(
+            ScanProgress(
+                phase: .finalizing,
+                currentPath: root.path,
+                itemCount: rawEntries.count,
+                totalLogicalSize: logicalTotal,
+                totalAllocatedSize: allocatedTotal,
+                elapsed: await control.activeElapsed(since: startedInstant)
+            )
+        )
         rawEntries = Self.assignAllocatedStorageDeterministically(rawEntries)
         logicalTotal = rawEntries.reduce(0) { $0 + $1.logicalSize }
         allocatedTotal = rawEntries.reduce(0) { $0 + $1.allocatedSize }
-        let entries = try aggregateDirectories(
+        let entries = try await aggregateDirectories(
             root: root,
             rootValues: rootValues,
             rawEntries: rawEntries,
             logicalTotal: logicalTotal,
-            allocatedTotal: allocatedTotal
+            allocatedTotal: allocatedTotal,
+            control: control
         )
         await progress?(
             ScanProgress(
+                phase: .finalizing,
                 currentPath: root.path,
                 itemCount: entries.count,
                 totalLogicalSize: logicalTotal,
@@ -249,7 +261,7 @@ public struct FileScanner: Sendable {
                         isDirectory: isDirectory,
                         isPackage: isPackage
                     ),
-                    contentType: values.contentType?.identifier,
+                    contentType: nil,
                     resourceIdentifier: values.fileResourceIdentifier.map { String(describing: $0) }
                 )
                 entries.append(entry)
@@ -320,6 +332,9 @@ public struct FileScanner: Sendable {
                 result[index].allocatedSize = 0
             }
         }
+        for index in result.indices {
+            result[index].resourceIdentifier = nil
+        }
         return result
     }
 
@@ -328,8 +343,9 @@ public struct FileScanner: Sendable {
         rootValues: URLResourceValues,
         rawEntries: [FileEntry],
         logicalTotal: Int64,
-        allocatedTotal: Int64
-    ) throws -> [FileEntry] {
+        allocatedTotal: Int64,
+        control: ScanControl
+    ) async throws -> [FileEntry] {
         struct CategoryBytes {
             var folder: Int64 = 0
             var application: Int64 = 0
@@ -422,6 +438,7 @@ public struct FileScanner: Sendable {
         for (index, entry) in rawEntries.enumerated() {
             if index.isMultiple(of: 4_096) {
                 try Task.checkCancellation()
+                try await control.checkpoint()
             }
             if entry.isDirectory {
                 directories.append(DirectoryWork(index: index, depth: pathDepth(entry.path)))
@@ -442,6 +459,7 @@ public struct FileScanner: Sendable {
         for (offset, directory) in directories.enumerated() {
             if offset.isMultiple(of: 2_048) {
                 try Task.checkCancellation()
+                try await control.checkpoint()
             }
             let entry = rawEntries[directory.index]
             let aggregate = aggregateByPath[entry.path, default: Aggregate()]
@@ -471,8 +489,8 @@ public struct FileScanner: Sendable {
             category: rootValues.isPackage == true
                 ? Self.category(for: root, contentType: rootValues.contentType, isDirectory: true, isPackage: true)
                 : dominantCategory(in: rootAggregate) ?? .folder,
-            contentType: rootValues.contentType?.identifier,
-            resourceIdentifier: rootValues.fileResourceIdentifier.map { String(describing: $0) }
+            contentType: nil,
+            resourceIdentifier: nil
         )
 
         var updated: [FileEntry] = []
@@ -480,6 +498,7 @@ public struct FileScanner: Sendable {
         for (index, entry) in rawEntries.enumerated() {
             if index.isMultiple(of: 4_096) {
                 try Task.checkCancellation()
+                try await control.checkpoint()
             }
             guard entry.isDirectory, let aggregate = aggregateByPath[entry.path] else {
                 updated.append(entry)

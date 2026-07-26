@@ -1,3 +1,4 @@
+import ReliefCore
 import SwiftUI
 
 struct ScanView: View {
@@ -16,7 +17,7 @@ struct ScanView: View {
                             Label("Resume", systemImage: "play.fill")
                         }
                         .buttonStyle(.borderedProminent)
-                    } else if model.scanLifecycle == .running {
+                    } else if model.canPauseScan {
                         Button {
                             model.pauseScan()
                         } label: {
@@ -55,9 +56,7 @@ struct ScanView: View {
                                 .font(.system(size: 34))
                                 .foregroundStyle(model.isScanPaused ? Color.orange : Color.accentColor)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(model.isScanPaused
-                                    ? "Paused at \(progress.itemCount.formatted()) items"
-                                    : "Mapping \(progress.itemCount.formatted()) items")
+                                Text(progressTitle(progress))
                                     .font(.title3.weight(.semibold))
                                 Text(progress.currentPath)
                                     .font(.caption)
@@ -155,6 +154,22 @@ struct ScanView: View {
         case .running: "Reading prefetched file metadata with bounded concurrent workers."
         case .paused: "Traversal state is preserved; resume to continue the same scan."
         case .cancelling: "Finishing active metadata calls and releasing resources."
+        }
+    }
+
+    private func progressTitle(_ progress: ScanProgress) -> String {
+        if model.isScanPaused {
+            return "Paused at \(progress.itemCount.formatted()) items"
+        }
+        switch progress.phase {
+        case .mapping:
+            return "Mapping \(progress.itemCount.formatted()) items"
+        case .finalizing:
+            return "Finalizing \(progress.itemCount.formatted()) items"
+        case .saving:
+            return "Saving scan"
+        case .indexing:
+            return "Preparing Explore"
         }
     }
 }

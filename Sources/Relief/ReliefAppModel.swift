@@ -288,6 +288,11 @@ final class ReliefAppModel {
         scanLifecycle == .paused
     }
 
+    var canPauseScan: Bool {
+        guard scanLifecycle == .running else { return false }
+        return scanProgress?.phase == .mapping || scanProgress?.phase == .finalizing
+    }
+
     var permissionDeniedIssueCount: Int {
         selectedSnapshot?.issues.lazy.filter(\.isPermissionDenied).count ?? 0
     }
@@ -443,8 +448,12 @@ final class ReliefAppModel {
                     }
                 }
                 guard !Task.isCancelled, self.activeScanID == scanID else { return }
+                self.scanProgress?.phase = .saving
+                self.scanProgress?.currentPath = "Writing the saved scan"
                 _ = try await self.snapshotStore.save(snapshot)
                 try Task.checkCancellation()
+                self.scanProgress?.phase = .indexing
+                self.scanProgress?.currentPath = "Preparing Explore views"
                 let computed = await Task.detached(priority: .userInitiated) {
                     SnapshotComputedState.make(for: snapshot)
                 }.value
@@ -470,7 +479,7 @@ final class ReliefAppModel {
     }
 
     func pauseScan() {
-        guard scanLifecycle == .running, let scanControl else { return }
+        guard canPauseScan, let scanControl else { return }
         scanLifecycle = .paused
         Task { await scanControl.pause() }
     }

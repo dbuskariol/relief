@@ -200,6 +200,14 @@ public struct ScanOptions: Codable, Hashable, Sendable {
 }
 
 public struct ScanProgress: Equatable, Sendable {
+    public enum Phase: String, Sendable {
+        case mapping
+        case finalizing
+        case saving
+        case indexing
+    }
+
+    public var phase: Phase
     public var currentPath: String
     public var itemCount: Int
     public var totalLogicalSize: Int64
@@ -207,12 +215,14 @@ public struct ScanProgress: Equatable, Sendable {
     public var elapsed: TimeInterval
 
     public init(
+        phase: Phase = .mapping,
         currentPath: String,
         itemCount: Int,
         totalLogicalSize: Int64,
         totalAllocatedSize: Int64,
         elapsed: TimeInterval
     ) {
+        self.phase = phase
         self.currentPath = currentPath
         self.itemCount = itemCount
         self.totalLogicalSize = totalLogicalSize

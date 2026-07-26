@@ -170,6 +170,46 @@ struct FileScannerTests {
         #expect(await completion.isComplete)
     }
 
+    @Test("Pause remains cooperative during final aggregation")
+    func pauseDuringFinalization() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for index in 0..<4_200 {
+            try Data([UInt8(index % 255)]).write(
+                to: root.appendingPathComponent("File-\(index).bin")
+            )
+        }
+
+        let control = ScanControl()
+        let reachedFinalization = CompletionFlag()
+        let completion = CompletionFlag()
+        let task = Task {
+            let snapshot = try await FileScanner(concurrentDirectoryLimit: 4).scan(
+                root: root,
+                control: control
+            ) { progress in
+                if progress.phase == .finalizing, await !reachedFinalization.isComplete {
+                    await control.pause()
+                    await reachedFinalization.markComplete()
+                }
+            }
+            await completion.markComplete()
+            return snapshot
+        }
+
+        while await !reachedFinalization.isComplete {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(await control.currentState == .paused)
+        #expect(await completion.isComplete == false)
+
+        await control.resume()
+        let snapshot = try await task.value
+        #expect(snapshot.fileCount == 4_200)
+        #expect(await completion.isComplete)
+    }
+
     @Test("Bounded parallel and single-worker scans produce equivalent metadata")
     func boundedParallelEquivalence() async throws {
         let root = try makeTemporaryDirectory()

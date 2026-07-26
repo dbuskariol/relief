@@ -30,7 +30,7 @@ struct ReliefApp: App {
                         model.pauseScan()
                     }
                 }
-                .disabled(model.scanLifecycle != .running && model.scanLifecycle != .paused)
+                .disabled(!model.isScanPaused && !model.canPauseScan)
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 Button("Cancel Scan") {
                     model.cancelScan()
@@ -110,17 +110,19 @@ private struct ReliefMenuBarView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     HStack {
-                        Button {
-                            if model.isScanPaused {
-                                model.resumeScan()
-                            } else {
-                                model.pauseScan()
+                        if model.isScanPaused || model.canPauseScan {
+                            Button {
+                                if model.isScanPaused {
+                                    model.resumeScan()
+                                } else {
+                                    model.pauseScan()
+                                }
+                            } label: {
+                                Label(
+                                    model.isScanPaused ? "Resume" : "Pause",
+                                    systemImage: model.isScanPaused ? "play.fill" : "pause.fill"
+                                )
                             }
-                        } label: {
-                            Label(
-                                model.isScanPaused ? "Resume" : "Pause",
-                                systemImage: model.isScanPaused ? "play.fill" : "pause.fill"
-                            )
                         }
                         Button("Cancel", role: .destructive) {
                             model.cancelScan()
