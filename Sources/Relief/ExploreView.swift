@@ -133,6 +133,13 @@ struct ExploreView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .help("Refine the folder, type, activity, size, or text filters to narrow these results.")
+                if model.canLoadMoreSearchResults {
+                    Button("Show More") {
+                        model.loadMoreSearchResults()
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Load the next 250 matching items.")
+                }
             }
         }
         .controlSize(.small)

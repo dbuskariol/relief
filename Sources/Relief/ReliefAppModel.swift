@@ -166,31 +166,41 @@ final class ReliefAppModel {
         didSet {
             guard oldValue != focusPath else { return }
             selectedEntryID = nil
+            searchResultLimit = Self.searchResultPageSize
             scheduleVisibleEntries()
             scheduleSearch()
             scheduleScopeAnalysis()
         }
     }
     var searchText = "" {
-        didSet { scheduleSearch() }
+        didSet {
+            searchResultLimit = Self.searchResultPageSize
+            scheduleSearch()
+        }
     }
     var categoryFilter: FileCategory? {
         didSet {
             selectedEntryID = nil
+            searchResultLimit = Self.searchResultPageSize
             scheduleSearch()
         }
     }
     var activityFilter: FileActivityPeriod? {
         didSet {
             selectedEntryID = nil
+            searchResultLimit = Self.searchResultPageSize
             scheduleSearch()
         }
     }
     var minimumSizeFilter: Int64 = 0 {
-        didSet { scheduleSearch() }
+        didSet {
+            searchResultLimit = Self.searchResultPageSize
+            scheduleSearch()
+        }
     }
     var searchResults: [FileEntry] = []
     var searchResultsTruncated = false
+    var searchResultLimit = 250
     var isSearching = false
     var scopeCategorySummaries: [CategorySummary] = []
     var scopeActivityBuckets: [AgeBucket] = []
@@ -267,6 +277,10 @@ final class ReliefAppModel {
 
     var hasSelectedScan: Bool {
         currentScanMetadata != nil
+    }
+
+    var canLoadMoreSearchResults: Bool {
+        searchResultsTruncated && searchResultLimit < Self.maximumVisibleSearchResults
     }
 
     var isScanning: Bool {
@@ -641,6 +655,15 @@ final class ReliefAppModel {
         )
     }
 
+    func loadMoreSearchResults() {
+        guard canLoadMoreSearchResults else { return }
+        searchResultLimit = min(
+            searchResultLimit + Self.searchResultPageSize,
+            Self.maximumVisibleSearchResults
+        )
+        scheduleSearch()
+    }
+
     func reveal(_ entry: FileEntry) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: entry.path)])
     }
@@ -991,7 +1014,7 @@ final class ReliefAppModel {
         let activityPeriod = activityFilter
         let minimumSize = minimumSizeFilter
         let scopePath = focus
-        let visibleLimit = Self.visibleSearchResultLimit
+        let visibleLimit = searchResultLimit
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || category != nil
                 || activityPeriod != nil
@@ -1138,7 +1161,8 @@ final class ReliefAppModel {
         }
     }
 
-    private static let visibleSearchResultLimit = 1_000
+    private static let searchResultPageSize = 250
+    private static let maximumVisibleSearchResults = 5_000
     private static let agentService = SMAppService.agent(plistName: "com.relief.mac.agent.plist")
 }
 
