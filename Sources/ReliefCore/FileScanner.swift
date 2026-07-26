@@ -262,7 +262,11 @@ public struct FileScanner: Sendable {
                 let isDirectory = values.isDirectory == true
                 let isPackage = values.isPackage == true
                 if isDirectory, options.stayOnVolume {
-                    let boundaryValues = try url.resourceValues(
+                    // Volume-root identity must bypass the resource cache
+                    // attached by root enumeration. APFS synthetic entries
+                    // such as `/.nofollow` can otherwise carry a stale false
+                    // `isVolume` value even though a direct lookup is true.
+                    let boundaryValues = try normalizedURL.resourceValues(
                         forKeys: [.volumeIdentifierKey, .isVolumeKey]
                     )
                     guard Self.shouldTraverse(
