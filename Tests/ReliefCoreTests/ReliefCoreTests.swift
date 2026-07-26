@@ -1,0 +1,286 @@
+import Foundation
+import Testing
+@testable import ReliefCore
+
+@Suite("File scanner")
+struct FileScannerTests {
+    @Test("Scanner aggregates nested file sizes and counts")
+    func aggregatesDirectories() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let nested = root.appendingPathComponent("Nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 2_048).write(to: root.appendingPathComponent("first.bin"))
+        try Data(repeating: 2, count: 4_096).write(to: nested.appendingPathComponent("second.bin"))
+
+        let snapshot = try await FileScanner().scan(root: root)
+        let rootEntry = try #require(snapshot.rootEntry)
+        let nestedEntry = try #require(snapshot.entries.first { $0.path == nested.path })
+
+        #expect(rootEntry.logicalSize == 6_144)
+        #expect(rootEntry.descendantFileCount == 2)
+        #expect(nestedEntry.logicalSize == 4_096)
+        #expect(nestedEntry.descendantFileCount == 1)
+        #expect(snapshot.fileCount == 2)
+    }
+
+    @Test("Scanner honors excluded names and paths")
+    func exclusions() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ignored = root.appendingPathComponent(".Trash", isDirectory: true)
+        let excluded = root.appendingPathComponent("Build", isDirectory: true)
+        try FileManager.default.createDirectory(at: ignored, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: excluded, withIntermediateDirectories: true)
+        try Data([1]).write(to: ignored.appendingPathComponent("ignored"))
+        try Data([2]).write(to: excluded.appendingPathComponent("excluded"))
+        try Data([3]).write(to: root.appendingPathComponent("kept"))
+
+        let options = ScanOptions(excludedPathPrefixes: [excluded.path])
+        let snapshot = try await FileScanner().scan(root: root, options: options)
+
+        #expect(snapshot.fileCount == 1)
+        #expect(snapshot.entries.contains { $0.name == "kept" })
+        #expect(!snapshot.entries.contains { $0.path.hasPrefix(ignored.path) })
+        #expect(!snapshot.entries.contains { $0.path.hasPrefix(excluded.path) })
+    }
+}
+
+@Suite("Snapshot persistence")
+struct SnapshotStoreTests {
+    @Test("Binary snapshots round-trip and summarize")
+    func roundTrip() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SnapshotStore(directory: directory)
+        let snapshot = ScanSnapshot.demo()
+
+        let saved = try await store.save(snapshot)
+        let loaded = try await store.load(id: snapshot.id)
+        let summaries = try await store.summaries()
+
+        #expect(loaded == snapshot)
+        #expect(saved.totalSize == snapshot.totalSize)
+        #expect(saved.storageBytes > 0)
+        #expect(summaries.map(\.id) == [snapshot.id])
+
+        try await store.delete(id: snapshot.id)
+        #expect(try await store.summaries().isEmpty)
+    }
+
+    @Test("Rules and cleanup history persist atomically")
+    func ruleStoreRoundTrip() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = RuleStore(directory: directory)
+        let rule = CleanupRule(
+            name: "Archives",
+            roots: [FileLocation(path: "/Users/test/Downloads")],
+            filter: CleanupFilter(olderThanDays: 30, extensions: ["zip"]),
+            schedule: .daily(hour: 9, minute: 30)
+        )
+        try await store.saveRules([rule])
+        #expect(try await store.loadRules() == [rule])
+
+        let run = CleanupRun(
+            ruleID: rule.id,
+            ruleName: rule.name,
+            startedAt: .now,
+            finishedAt: .now,
+            status: .previewed,
+            matchedItems: 3,
+            processedItems: 0,
+            reclaimedBytes: 42,
+            messages: []
+        )
+        try await store.appendHistory(run)
+        #expect(try await store.loadHistory().first?.id == run.id)
+    }
+}
+
+@Suite("Scan analysis")
+struct ScanAnalyzerTests {
+    @Test("Children, search, kinds, ages, and stale files are deterministic")
+    func analysis() throws {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        let snapshot = ScanSnapshot.demo(now: now)
+        let analyzer = ScanAnalyzer()
+
+        #expect(analyzer.children(of: snapshot.rootPath, in: snapshot).count == 5)
+        #expect(analyzer.search("xcode", in: snapshot).map(\.name) == ["Xcode.xip"])
+        #expect(analyzer.search("", in: snapshot, category: .archive).count == 2)
+        #expect(analyzer.categorySummaries(in: snapshot).first?.category == .movie)
+        #expect(analyzer.ageBuckets(in: snapshot, now: now).reduce(0) { $0 + $1.fileCount } == 5)
+        #expect(analyzer.staleFiles(in: snapshot, olderThanDays: 60, now: now).count == 3)
+        #expect(analyzer.largestFiles(in: snapshot, limit: 1).first?.name == "Archive.mov")
+    }
+}
+
+@Suite("Duplicate analysis")
+struct DuplicateFinderTests {
+    @Test("Quick and full hashes only report byte-identical files")
+    func duplicates() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repeated = Data(repeating: 7, count: 1_200_000)
+        let first = root.appendingPathComponent("first.bin")
+        let second = root.appendingPathComponent("second.bin")
+        let different = root.appendingPathComponent("different.bin")
+        try repeated.write(to: first)
+        try repeated.write(to: second)
+        try Data(repeating: 8, count: repeated.count).write(to: different)
+        let entries = [first, second, different].map {
+            FileEntry(path: $0.path, logicalSize: Int64(repeated.count))
+        }
+
+        let groups = await DuplicateFinder().findDuplicates(in: entries, minimumSize: 1)
+
+        #expect(groups.count == 1)
+        #expect(Set(groups[0].paths) == Set([first.path, second.path]))
+        #expect(groups[0].reclaimableSize == Int64(repeated.count))
+    }
+}
+
+@Suite("Cleanup matching and safety")
+struct CleanupPolicyTests {
+    private let now = Date(timeIntervalSince1970: 2_000_000_000)
+
+    @Test("Granular filters compose")
+    func composedFilters() {
+        let entry = FileEntry(
+            path: "/Users/test/Downloads/Archive-2024.ZIP",
+            isHidden: false,
+            logicalSize: 600_000_000,
+            modifiedAt: now.addingTimeInterval(-90 * 86_400),
+            category: .archive
+        )
+        let filter = CleanupFilter(
+            minimumSize: 500_000_000,
+            maximumSize: 700_000_000,
+            olderThanDays: 30,
+            extensions: ["zip"],
+            categories: [.archive],
+            nameContains: "archive",
+            pathContains: "Downloads",
+            regularExpression: #"Archive-\d{4}"#
+        )
+        #expect(RuleMatcher().matches(entry, filter: filter, now: now))
+
+        var rejected = filter
+        rejected.minimumSize = 700_000_000
+        #expect(!RuleMatcher().matches(entry, filter: rejected, now: now))
+    }
+
+    @Test("Rule limits cap item count and bytes")
+    func limits() {
+        let root = "/Users/test/Downloads"
+        let entries = (1...5).map { index in
+            FileEntry(path: "\(root)/\(index).bin", logicalSize: 100)
+        }
+        let rootEntry = FileEntry(
+            path: root,
+            isDirectory: true,
+            logicalSize: 500,
+            descendantFileCount: 5,
+            category: .folder
+        )
+        let snapshot = ScanSnapshot(
+            rootPath: root,
+            startedAt: now,
+            finishedAt: now,
+            options: ScanOptions(),
+            entries: [rootEntry] + entries
+        )
+        let rule = CleanupRule(
+            name: "Bounded",
+            roots: [FileLocation(path: root)],
+            filter: CleanupFilter(),
+            limits: CleanupLimits(maximumItems: 3, maximumBytes: 250)
+        )
+        let candidates = CleanupEngine().candidates(for: rule, in: snapshot, now: now)
+        #expect(candidates.count == 2)
+        #expect(candidates.reduce(0) { $0 + $1.effectiveSize } == 200)
+    }
+
+    @Test("Protected and out-of-root paths are rejected")
+    func safetyBoundary() throws {
+        let engine = CleanupEngine()
+        #expect(throws: ReliefError.self) {
+            try engine.validate(
+                entry: FileEntry(path: "/System/Library/example", logicalSize: 1),
+                roots: [FileLocation(path: "/")]
+            )
+        }
+        #expect(throws: ReliefError.self) {
+            try engine.validate(
+                entry: FileEntry(path: "/Users/other/file", logicalSize: 1),
+                roots: [FileLocation(path: "/Users/test")]
+            )
+        }
+        try engine.validate(
+            entry: FileEntry(path: "/Users/test/Downloads/file", logicalSize: 1),
+            roots: [FileLocation(path: "/Users/test/Downloads")]
+        )
+    }
+
+    @Test("Review-only execution never mutates files")
+    func reviewOnly() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("keep.txt")
+        try Data([1, 2, 3]).write(to: file)
+        let rule = CleanupRule(
+            name: "Review",
+            roots: [FileLocation(path: root.path)],
+            filter: CleanupFilter(),
+            action: .reviewOnly
+        )
+        let run = CleanupEngine().execute(
+            rule: rule,
+            candidates: [FileEntry(path: file.path, logicalSize: 3)]
+        )
+        #expect(run.status == .previewed)
+        #expect(run.processedItems == 0)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+    }
+}
+
+@Suite("Scheduling")
+struct ScheduleTests {
+    @Test("Daily and interval next runs are stable")
+    func nextRuns() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let basis = try #require(calendar.date(from: DateComponents(year: 2026, month: 7, day: 26, hour: 10, minute: 15)))
+        let evaluator = RuleScheduleEvaluator()
+
+        let daily = try #require(evaluator.nextRun(after: basis, schedule: .daily(hour: 11, minute: 30), calendar: calendar))
+        #expect(calendar.dateComponents([.hour, .minute], from: daily) == DateComponents(hour: 11, minute: 30))
+        #expect(evaluator.nextRun(after: basis, schedule: .interval(minutes: 45), calendar: calendar) == basis.addingTimeInterval(2_700))
+        #expect(evaluator.nextRun(after: basis, schedule: .manual, calendar: calendar) == nil)
+    }
+
+    @Test("Due evaluation respects enablement and last run")
+    func due() {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        var rule = CleanupRule(
+            name: "Hourly",
+            roots: [FileLocation(path: "/Users/test")],
+            filter: CleanupFilter(),
+            schedule: .interval(minutes: 60),
+            createdAt: now.addingTimeInterval(-3_601)
+        )
+        #expect(RuleScheduleEvaluator().isDue(rule, now: now))
+        rule.lastRunAt = now.addingTimeInterval(-30)
+        #expect(!RuleScheduleEvaluator().isDue(rule, now: now))
+        rule.isEnabled = false
+        #expect(!RuleScheduleEvaluator().isDue(rule, now: now))
+    }
+}
+
+private func makeTemporaryDirectory() throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ReliefTests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}

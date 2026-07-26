@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+
+if [[ -n "${RELIEF_RELEASE_LIB_LOADED:-}" ]]; then
+  return 0
+fi
+readonly RELIEF_RELEASE_LIB_LOADED=1
+
+readonly RELIEF_EXPECTED_BUNDLE_ID="com.relief.mac"
+readonly RELIEF_EXPECTED_MINIMUM_SYSTEM="26.0"
+readonly RELIEF_EXPECTED_GITHUB_REPOSITORY="${RELIEF_GITHUB_REPOSITORY:-dbuskariol/relief}"
+readonly RELIEF_EXPECTED_FEED_URL="https://github.com/$RELIEF_EXPECTED_GITHUB_REPOSITORY/releases/latest/download/appcast.xml"
+
+relief_fail() {
+  printf 'Relief release error: %s\n' "$*" >&2
+  exit 1
+}
+
+relief_note() {
+  printf '==> %s\n' "$*"
+}
+
+relief_default_derived_data() {
+  local suffix="${1:-Build}"
+  printf '%s\n' "${RELIEF_DERIVED_DATA_ROOT:-$HOME/Library/Developer/Xcode/DerivedData/Relief}/$suffix"
+}
+
+relief_plist_value() {
+  /usr/libexec/PlistBuddy -c "Print :$1" "$2" 2>/dev/null || true
+}
+
+relief_json_value() {
+  /usr/bin/plutil -extract "$1" raw -o - "$2" 2>/dev/null || true
+}
+
+relief_find_developer_id_identity() {
+  /usr/bin/security find-identity -v -p codesigning 2>/dev/null \
+    | /usr/bin/awk -F\" '/Developer ID Application/ { print $2; exit }'
+}
+
+relief_codesign_details() {
+  /usr/bin/codesign -dvvv --verbose=4 "$1" 2>&1
+}
+
+relief_signature_team() {
+  /usr/bin/awk -F= '/^TeamIdentifier=/{print $2; exit}' <<<"$(relief_codesign_details "$1")"
+}
+
+relief_assert_clean_worktree() {
+  local root="$1"
+  if [[ "${RELIEF_ALLOW_DIRTY:-0}" == "1" ]]; then
+    return
+  fi
+  [[ -z "$(/usr/bin/git -C "$root" status --porcelain --untracked-files=normal)" ]] \
+    || relief_fail 'the worktree is dirty; shipping releases require exact committed source'
+}
+
+relief_assert_release_metadata() {
+  local root="$1"
+  local settings version build heading tag
+  settings="$(/usr/bin/xcodebuild -project "$root/Relief.xcodeproj" -scheme Relief -configuration Release -showBuildSettings 2>/dev/null)"
+  version="$(/usr/bin/awk '/MARKETING_VERSION =/{print $3; exit}' <<<"$settings")"
+  build="$(/usr/bin/awk '/CURRENT_PROJECT_VERSION =/{print $3; exit}' <<<"$settings")"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]] \
+    || relief_fail "invalid MARKETING_VERSION: ${version:-missing}"
+  [[ "$build" =~ ^[1-9][0-9]*$ ]] \
+    || relief_fail "CURRENT_PROJECT_VERSION must be positive: ${build:-missing}"
+  heading="$(/usr/bin/sed -n '1p' "$root/Documentation/RELEASE_NOTES.md" 2>/dev/null || true)"
+  [[ "$heading" == "# Relief $version" ]] || relief_fail "release notes must start with '# Relief $version'"
+  tag="${RELIEF_RELEASE_TAG:-}"
+  if [[ -n "$tag" ]]; then
+    [[ "$tag" == "v$version" ]] || relief_fail "release tag $tag does not match v$version"
+  elif [[ "${RELIEF_REQUIRE_RELEASE_TAG:-0}" == "1" ]]; then
+    relief_fail "shipping requires the exact v$version tag"
+  fi
+  printf '%s\t%s\n' "$version" "$build"
+}
+
+relief_assert_developer_id_signature() {
+  local path="$1"
+  local expected_team="${2:-}"
+  local details team
+  /usr/bin/codesign --verify --strict --verbose=2 "$path" \
+    || relief_fail "invalid signature: $path"
+  details="$(relief_codesign_details "$path")"
+  /usr/bin/grep -q '^Authority=Developer ID Application:' <<<"$details" \
+    || relief_fail "Developer ID Application did not sign $path"
+  /usr/bin/grep -q '^Timestamp=' <<<"$details" \
+    || relief_fail "trusted timestamp missing from $path"
+  /usr/bin/grep -Eq '^CodeDirectory .*flags=.*\(runtime\)' <<<"$details" \
+    || relief_fail "Hardened Runtime missing from $path"
+  team="$(relief_signature_team "$path")"
+  [[ -n "$team" && "$team" != "not set" ]] || relief_fail "team identifier missing from $path"
+  if [[ -n "$expected_team" && "$team" != "$expected_team" ]]; then
+    relief_fail "signature team $team does not match $expected_team"
+  fi
+}
+
+relief_assert_release_app() {
+  local app="$1"
+  local expected_team="${2:-}"
+  local info executable architectures key entitlements
+  [[ -d "$app" ]] || relief_fail "app not found: $app"
+  info="$app/Contents/Info.plist"
+  /usr/bin/plutil -lint "$info" >/dev/null || relief_fail 'invalid app Info.plist'
+  [[ "$(relief_plist_value CFBundleIdentifier "$info")" == "$RELIEF_EXPECTED_BUNDLE_ID" ]] \
+    || relief_fail 'unexpected bundle identifier'
+  [[ "$(relief_plist_value LSMinimumSystemVersion "$info")" == "$RELIEF_EXPECTED_MINIMUM_SYSTEM" ]] \
+    || relief_fail 'unexpected minimum macOS version'
+  [[ "$(relief_plist_value SUFeedURL "$info")" == "$RELIEF_EXPECTED_FEED_URL" ]] \
+    || relief_fail 'unexpected Sparkle feed URL'
+  [[ "$(relief_plist_value SURequireSignedFeed "$info")" == "true" ]] \
+    || relief_fail 'signed Sparkle feeds are not required'
+  [[ "$(relief_plist_value SUVerifyUpdateBeforeExtraction "$info")" == "true" ]] \
+    || relief_fail 'update verification before extraction is disabled'
+  key="$(relief_plist_value SUPublicEDKey "$info")"
+  [[ "$key" != "REPLACE_WITH_RELIEF_SPARKLE_PUBLIC_KEY" && "$key" =~ ^[A-Za-z0-9+/=]{40,}$ ]] \
+    || relief_fail 'a product-specific Sparkle public key has not been embedded'
+  executable="$app/Contents/MacOS/Relief"
+  [[ -x "$executable" && -x "$app/Contents/MacOS/ReliefAgent" ]] \
+    || relief_fail 'app or scheduled runner executable is missing'
+  [[ -f "$app/Contents/Resources/PrivacyInfo.xcprivacy" ]] \
+    || relief_fail 'privacy manifest is missing'
+  [[ -f "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle" ]] \
+    || relief_fail 'Sparkle framework is missing'
+  /usr/bin/codesign --verify --strict --deep --verbose=2 "$app" \
+    || relief_fail 'nested app signature verification failed'
+  relief_assert_developer_id_signature "$app" "$expected_team"
+  architectures="$(/usr/bin/lipo -archs "$executable")"
+  [[ " $architectures " == *" arm64 "* && " $architectures " == *" x86_64 "* ]] \
+    || relief_fail "release is not universal: $architectures"
+  entitlements="$(/usr/bin/mktemp -t relief-entitlements.XXXXXX)"
+  /usr/bin/codesign -d --entitlements :- "$app" >"$entitlements" 2>/dev/null \
+    || { /bin/rm -f "$entitlements"; relief_fail 'cannot inspect entitlements'; }
+  [[ "$(relief_plist_value com.apple.security.get-task-allow "$entitlements")" != "true" ]] \
+    || { /bin/rm -f "$entitlements"; relief_fail 'release contains get-task-allow'; }
+  [[ "$(relief_plist_value com.apple.security.cs.disable-library-validation "$entitlements")" != "true" ]] \
+    || { /bin/rm -f "$entitlements"; relief_fail 'release disables library validation'; }
+  /bin/rm -f "$entitlements"
+}
+
+relief_assert_notarized_app() {
+  local app="$1"
+  /usr/bin/xcrun stapler validate "$app" >/dev/null || relief_fail 'stapled app ticket is invalid'
+  /usr/sbin/spctl --assess --type execute --verbose=4 "$app" || relief_fail 'Gatekeeper rejected the app'
+}
+
+relief_resolve_sparkle_tool() {
+  local root="$1"
+  local derived="$2"
+  local tool="$3"
+  local path="$derived/SourcePackages/artifacts/sparkle/Sparkle/bin/$tool"
+  if [[ ! -x "$path" ]]; then
+    /usr/bin/xcodebuild \
+      -project "$root/Relief.xcodeproj" \
+      -scheme Relief \
+      -configuration Release \
+      -destination 'generic/platform=macOS' \
+      -derivedDataPath "$derived" \
+      -resolvePackageDependencies >/dev/null
+  fi
+  [[ -x "$path" ]] || relief_fail "Sparkle tool unavailable: $tool"
+  printf '%s\n' "$path"
+}
+
+RELIEF_NOTARY_ARGS=()
+
+relief_configure_notary_credentials() {
+  RELIEF_NOTARY_ARGS=()
+  if [[ -n "${RELIEF_NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
+    RELIEF_NOTARY_ARGS=(--keychain-profile "$RELIEF_NOTARY_KEYCHAIN_PROFILE")
+  elif [[ -n "${RELIEF_NOTARY_KEY_PATH:-}" && -n "${RELIEF_NOTARY_KEY_ID:-}" && -n "${RELIEF_NOTARY_ISSUER_ID:-}" ]]; then
+    [[ -f "$RELIEF_NOTARY_KEY_PATH" ]] || relief_fail 'App Store Connect API key file is missing'
+    RELIEF_NOTARY_ARGS=(--key "$RELIEF_NOTARY_KEY_PATH" --key-id "$RELIEF_NOTARY_KEY_ID" --issuer "$RELIEF_NOTARY_ISSUER_ID")
+  else
+    relief_fail 'configure RELIEF_NOTARY_KEYCHAIN_PROFILE or App Store Connect API-key variables'
+  fi
+}
+
+relief_submit_notarization() {
+  local artifact="$1"
+  local submission="$2"
+  local log="$3"
+  local id status log_status
+  relief_configure_notary_credentials
+  /usr/bin/xcrun notarytool submit "$artifact" "${RELIEF_NOTARY_ARGS[@]}" --wait --output-format json >"$submission"
+  id="$(relief_json_value id "$submission")"
+  status="$(relief_json_value status "$submission")"
+  [[ -n "$id" ]] || relief_fail 'notary service returned no submission ID'
+  /usr/bin/xcrun notarytool log "$id" "$log" "${RELIEF_NOTARY_ARGS[@]}" >/dev/null
+  log_status="$(relief_json_value status "$log")"
+  [[ "$status" == "Accepted" && "$log_status" == "Accepted" ]] \
+    || relief_fail "notarization failed; inspect $log"
+}
+

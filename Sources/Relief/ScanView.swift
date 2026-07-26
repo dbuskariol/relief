@@ -1,0 +1,115 @@
+import SwiftUI
+
+struct ScanView: View {
+    @Environment(ReliefAppModel.self) private var model
+
+    var body: some View {
+        PageScaffold(
+            title: model.isScanning ? "Scanning" : "New Scan",
+            subtitle: model.isScanning ? "Reading file metadata without hashing file contents" : "Choose a folder or mounted volume to map",
+            actions: {
+                if model.isScanning {
+                    Button(role: .destructive) {
+                        model.cancelScan()
+                    } label: {
+                        Label("Cancel", systemImage: "xmark")
+                    }
+                } else {
+                    Button {
+                        model.chooseAndScan()
+                    } label: {
+                        Label("Choose Folder…", systemImage: "folder.badge.plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+        ) {
+            if model.isScanning, let progress = model.scanProgress {
+                ReliefCard {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack(spacing: 14) {
+                            ProgressView()
+                                .controlSize(.large)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Mapping \(progress.itemCount.formatted()) items")
+                                    .font(.title3.weight(.semibold))
+                                Text(progress.currentPath)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 12)], spacing: 12) {
+                            StatPanel(title: "Items", value: progress.itemCount.formatted(), symbol: "doc.on.doc", tint: .blue)
+                            StatPanel(
+                                title: "Logical size",
+                                value: ByteCountFormatter.relief.string(fromByteCount: progress.totalLogicalSize),
+                                symbol: "ruler",
+                                tint: .purple
+                            )
+                            StatPanel(
+                                title: "On disk",
+                                value: ByteCountFormatter.relief.string(fromByteCount: progress.totalAllocatedSize),
+                                symbol: "internaldrive",
+                                tint: .cyan
+                            )
+                            StatPanel(
+                                title: "Elapsed",
+                                value: "\(progress.elapsed.formatted(.number.precision(.fractionLength(1))))s",
+                                symbol: "timer",
+                                tint: .mint
+                            )
+                        }
+                    }
+                }
+                ReliefCard {
+                    Label(
+                        "Duplicate content hashes are intentionally deferred until you request duplicate analysis. This keeps the primary scan fast and minimizes disk reads.",
+                        systemImage: "bolt.fill"
+                    )
+                    .foregroundStyle(.secondary)
+                }
+            } else {
+                EmptyWorkspace(
+                    symbol: "viewfinder",
+                    title: "Ready to map your storage",
+                    message: "Relief reads names, sizes, dates, and file types in one metadata pass. Package contents and other volumes are skipped by default.",
+                    actionTitle: "Choose a Folder or Volume…",
+                    action: model.chooseAndScan
+                )
+                if !model.volumes.isEmpty {
+                    SectionHeader(title: "Mounted Volumes")
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 12)], spacing: 12) {
+                        ForEach(model.volumes) { volume in
+                            Button {
+                                model.startScan(url: volume.url)
+                            } label: {
+                                HStack {
+                                    Image(systemName: volume.isInternal ? "internaldrive.fill" : "externaldrive.fill")
+                                        .foregroundStyle(Color.accentColor)
+                                    VStack(alignment: .leading) {
+                                        Text(volume.name)
+                                            .foregroundStyle(.primary)
+                                        Text("\(ByteCountFormatter.relief.string(fromByteCount: volume.available)) free")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(14)
+                                .background(ReliefTheme.panel, in: RoundedRectangle(cornerRadius: 9))
+                                .overlay(RoundedRectangle(cornerRadius: 9).stroke(ReliefTheme.border))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

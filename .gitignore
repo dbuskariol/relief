@@ -1,0 +1,10 @@
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+dist/
+Resources/AppIcon/Relief.iconset/
+Resources/AppIcon/Relief.icns
+*.xcresult
+*.profraw
+
