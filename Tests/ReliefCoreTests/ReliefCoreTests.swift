@@ -24,6 +24,43 @@ struct FileScannerTests {
         #expect(snapshot.fileCount == 2)
     }
 
+    @Test("Startup-volume paths remain inside the root aggregation boundary")
+    func startupVolumeAggregationBoundary() {
+        #expect(FileScanner.isWithinRoot("/Users", rootPath: "/"))
+        #expect(FileScanner.isWithinRoot("/Users/test/Documents", rootPath: "/"))
+        #expect(FileScanner.isWithinRoot("/", rootPath: "/"))
+        #expect(FileScanner.isWithinRoot("/Users/test/Documents", rootPath: "/Users/test"))
+        #expect(!FileScanner.isWithinRoot("/Users/testing", rootPath: "/Users/test"))
+    }
+
+    @Test("Nested APFS volume roots are not traversed with volume confinement")
+    func nestedVolumeBoundary() {
+        #expect(FileScanner.shouldTraverse(
+            stayOnVolume: true,
+            rootVolumeID: "startup",
+            itemVolumeID: "startup",
+            itemIsVolumeRoot: false
+        ))
+        #expect(!FileScanner.shouldTraverse(
+            stayOnVolume: true,
+            rootVolumeID: "startup",
+            itemVolumeID: "startup",
+            itemIsVolumeRoot: true
+        ))
+        #expect(!FileScanner.shouldTraverse(
+            stayOnVolume: true,
+            rootVolumeID: "startup",
+            itemVolumeID: "external",
+            itemIsVolumeRoot: false
+        ))
+        #expect(FileScanner.shouldTraverse(
+            stayOnVolume: false,
+            rootVolumeID: "startup",
+            itemVolumeID: "external",
+            itemIsVolumeRoot: true
+        ))
+    }
+
     @Test("Scanner honors excluded names and paths")
     func exclusions() async throws {
         let root = try makeTemporaryDirectory()
@@ -61,6 +98,24 @@ struct FileScannerTests {
         #expect(files.reduce(0) { $0 + $1.logicalSize } == 131_072)
         #expect(files.filter { $0.allocatedSize > 0 }.count == 1)
         #expect(files.reduce(0) { $0 + $1.allocatedSize } == snapshot.totalSize)
+    }
+
+    @Test("Hard-link allocation has one stable canonical path")
+    func hardLinkCanonicalPath() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let later = root.appendingPathComponent("z-original.bin")
+        let canonical = root.appendingPathComponent("a-link.bin")
+        try Data(repeating: 4, count: 65_536).write(to: later)
+        try FileManager.default.linkItem(at: later, to: canonical)
+
+        let serial = try await FileScanner(concurrentDirectoryLimit: 1).scan(root: root)
+        let parallel = try await FileScanner(concurrentDirectoryLimit: 8).scan(root: root)
+
+        for snapshot in [serial, parallel] {
+            #expect(snapshot.entries.first { $0.path == canonical.path }?.allocatedSize ?? 0 > 0)
+            #expect(snapshot.entries.first { $0.path == later.path }?.allocatedSize == 0)
+        }
     }
 
     @Test("Directories inherit their dominant file category")
@@ -294,8 +349,31 @@ struct ScanAnalyzerTests {
         #expect(analyzer.children(of: snapshot.rootPath, in: snapshot).count == 5)
         #expect(analyzer.search("xcode", in: snapshot).map(\.name) == ["Xcode.xip"])
         #expect(analyzer.search("", in: snapshot, category: .archive).count == 2)
+        #expect(analyzer.search(
+            "",
+            in: snapshot,
+            category: .archive,
+            scopePath: "\(snapshot.rootPath)/Downloads"
+        ).count == 2)
+        #expect(analyzer.search(
+            "",
+            in: snapshot,
+            category: .movie,
+            scopePath: "\(snapshot.rootPath)/Downloads"
+        ).isEmpty)
         #expect(analyzer.categorySummaries(in: snapshot).first?.category == .movie)
+        #expect(analyzer.categorySummaries(
+            in: snapshot,
+            under: "\(snapshot.rootPath)/Downloads"
+        ).map(\.category) == [.archive])
         #expect(analyzer.ageBuckets(in: snapshot, now: now).reduce(0) { $0 + $1.fileCount } == 5)
+        #expect(analyzer.search(
+            "",
+            in: snapshot,
+            activityPeriod: .overAYear,
+            scopePath: "\(snapshot.rootPath)/Movies",
+            now: now
+        ).map(\.name) == ["Archive.mov"])
         #expect(analyzer.staleFiles(in: snapshot, olderThanDays: 60, now: now).count == 3)
         #expect(analyzer.largestFiles(in: snapshot, limit: 1).first?.name == "Archive.mov")
     }

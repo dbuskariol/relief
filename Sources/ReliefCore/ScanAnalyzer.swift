@@ -14,26 +14,39 @@ public struct ScanAnalyzer: Sendable {
         in snapshot: ScanSnapshot,
         minimumSize: Int64 = 0,
         category: FileCategory? = nil,
+        activityPeriod: FileActivityPeriod? = nil,
+        scopePath: String? = nil,
+        now: Date = .now,
         limit: Int = 5_000
     ) -> [FileEntry] {
         let terms = query
             .split(whereSeparator: \.isWhitespace)
             .map { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current) }
-        return snapshot.entries.lazy
+        let matches = snapshot.entries.lazy
             .filter { entry in
+                guard Self.isEntry(entry, inside: scopePath) else { return false }
+                guard entry.path != scopePath else { return false }
                 guard entry.effectiveSize >= minimumSize else { return false }
                 guard category == nil || entry.category == category else { return false }
+                if let activityPeriod {
+                    guard activityPeriod.contains(entry.modifiedAt ?? snapshot.finishedAt, now: now) else {
+                        return false
+                    }
+                }
                 guard !terms.isEmpty else { return true }
                 let haystack = entry.path.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
                 return terms.allSatisfy(haystack.contains)
             }
-            .prefix(limit)
             .sorted(by: Self.sizeThenName)
+        return Array(matches.prefix(limit))
     }
 
-    public func categorySummaries(in snapshot: ScanSnapshot) -> [CategorySummary] {
+    public func categorySummaries(
+        in snapshot: ScanSnapshot,
+        under scopePath: String? = nil
+    ) -> [CategorySummary] {
         var values: [FileCategory: (size: Int64, count: Int)] = [:]
-        for entry in snapshot.entries where !entry.isDirectory {
+        for entry in snapshot.entries where !entry.isDirectory && Self.isEntry(entry, inside: scopePath) {
             let existing = values[entry.category, default: (0, 0)]
             values[entry.category] = (existing.size + entry.effectiveSize, existing.count + 1)
         }
@@ -43,18 +56,18 @@ public struct ScanAnalyzer: Sendable {
         .sorted { $0.size > $1.size }
     }
 
-    public func ageBuckets(in snapshot: ScanSnapshot, now: Date = .now) -> [AgeBucket] {
-        let definitions: [(String, ClosedRange<TimeInterval>)] = [
-            ("This week", 0...(7 * 86_400)),
-            ("This month", (7 * 86_400 + 1)...(30 * 86_400)),
-            ("1–6 months", (30 * 86_400 + 1)...(180 * 86_400)),
-            ("6–12 months", (180 * 86_400 + 1)...(365 * 86_400)),
-            ("Over a year", (365 * 86_400 + 1)...TimeInterval.greatestFiniteMagnitude)
-        ]
-        var values = definitions.map { AgeBucket(title: $0.0, size: 0, fileCount: 0) }
-        for entry in snapshot.entries where !entry.isDirectory {
-            let age = max(0, now.timeIntervalSince(entry.modifiedAt ?? snapshot.finishedAt))
-            guard let index = definitions.firstIndex(where: { $0.1.contains(age) }) else { continue }
+    public func ageBuckets(
+        in snapshot: ScanSnapshot,
+        under scopePath: String? = nil,
+        now: Date = .now
+    ) -> [AgeBucket] {
+        let periods = FileActivityPeriod.allCases
+        var values = periods.map { AgeBucket(period: $0, size: 0, fileCount: 0) }
+        for entry in snapshot.entries where !entry.isDirectory && Self.isEntry(entry, inside: scopePath) {
+            let modifiedAt = entry.modifiedAt ?? snapshot.finishedAt
+            guard let index = periods.firstIndex(where: { $0.contains(modifiedAt, now: now) }) else {
+                continue
+            }
             values[index].size += entry.effectiveSize
             values[index].fileCount += 1
         }
@@ -87,5 +100,9 @@ public struct ScanAnalyzer: Sendable {
         }
         return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
     }
-}
 
+    private static func isEntry(_ entry: FileEntry, inside scopePath: String?) -> Bool {
+        guard let scopePath else { return true }
+        return entry.isDescendant(of: scopePath)
+    }
+}

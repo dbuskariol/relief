@@ -45,6 +45,7 @@ public struct FileScanner: Sendable {
             .contentTypeKey,
             .fileResourceIdentifierKey,
             .volumeIdentifierKey,
+            .isVolumeKey,
             .volumeNameKey
         ]
         let rootValues = try root.resourceValues(forKeys: keys)
@@ -54,8 +55,8 @@ public struct FileScanner: Sendable {
         rawEntries.reserveCapacity(64_000)
         var logicalTotal: Int64 = 0
         var allocatedTotal: Int64 = 0
-        var allocatedResourceIdentifiers: Set<String> = []
-        allocatedResourceIdentifiers.reserveCapacity(64_000)
+        var provisionalAllocatedResourceIdentifiers: Set<String> = []
+        provisionalAllocatedResourceIdentifiers.reserveCapacity(64_000)
         var lastProgressAt = ContinuousClock.now
         let clock = ContinuousClock()
 
@@ -85,15 +86,18 @@ public struct FileScanner: Sendable {
                 issues.append(contentsOf: batch.issues)
                 pendingDirectories.append(contentsOf: batch.childDirectories)
 
-                for var entry in batch.entries {
+                for entry in batch.entries {
+                    let provisionalAllocatedSize: Int64
                     if let resourceIdentifier = entry.resourceIdentifier,
                        !entry.isDirectory,
-                       !allocatedResourceIdentifiers.insert(resourceIdentifier).inserted {
-                        entry.allocatedSize = 0
+                       !provisionalAllocatedResourceIdentifiers.insert(resourceIdentifier).inserted {
+                        provisionalAllocatedSize = 0
+                    } else {
+                        provisionalAllocatedSize = entry.allocatedSize
                     }
                     rawEntries.append(entry)
                     logicalTotal += entry.logicalSize
-                    allocatedTotal += entry.allocatedSize
+                    allocatedTotal += provisionalAllocatedSize
                 }
 
                 let now = clock.now
@@ -115,6 +119,9 @@ public struct FileScanner: Sendable {
 
         try Task.checkCancellation()
         try await control.checkpoint()
+        rawEntries = Self.assignAllocatedStorageDeterministically(rawEntries)
+        logicalTotal = rawEntries.reduce(0) { $0 + $1.logicalSize }
+        allocatedTotal = rawEntries.reduce(0) { $0 + $1.allocatedSize }
         let entries = try aggregateDirectories(
             root: root,
             rootValues: rootValues,
@@ -172,7 +179,8 @@ public struct FileScanner: Sendable {
             .creationDateKey,
             .contentTypeKey,
             .fileResourceIdentifierKey,
-            .volumeIdentifierKey
+            .volumeIdentifierKey,
+            .isVolumeKey
         ]
         let urls: [URL]
         do {
@@ -208,8 +216,12 @@ public struct FileScanner: Sendable {
             do {
                 let values = try standardizedURL.resourceValues(forKeys: keys)
                 guard values.isSymbolicLink != true else { continue }
-                guard !options.stayOnVolume
-                        || String(describing: values.volumeIdentifier) == rootVolumeID
+                guard Self.shouldTraverse(
+                    stayOnVolume: options.stayOnVolume,
+                    rootVolumeID: rootVolumeID,
+                    itemVolumeID: String(describing: values.volumeIdentifier),
+                    itemIsVolumeRoot: values.isVolume == true
+                )
                 else {
                     continue
                 }
@@ -271,6 +283,46 @@ public struct FileScanner: Sendable {
         }
     }
 
+    static func shouldTraverse(
+        stayOnVolume: Bool,
+        rootVolumeID: String,
+        itemVolumeID: String,
+        itemIsVolumeRoot: Bool
+    ) -> Bool {
+        guard stayOnVolume else { return true }
+        // APFS exposes the writable Data volume below /System/Volumes while
+        // also presenting the same files through firmlinks such as /Users and
+        // /Applications. Never descend into a nested volume root: doing so
+        // duplicates the startup volume and every physical allocation.
+        return !itemIsVolumeRoot && itemVolumeID == rootVolumeID
+    }
+
+    static func assignAllocatedStorageDeterministically(_ entries: [FileEntry]) -> [FileEntry] {
+        var result = entries
+        var canonicalIndexByResourceIdentifier: [String: Int] = [:]
+        canonicalIndexByResourceIdentifier.reserveCapacity(entries.count)
+
+        for index in result.indices where !result[index].isDirectory {
+            guard let identifier = result[index].resourceIdentifier else { continue }
+            guard let canonicalIndex = canonicalIndexByResourceIdentifier[identifier] else {
+                canonicalIndexByResourceIdentifier[identifier] = index
+                continue
+            }
+
+            if result[index].path.localizedStandardCompare(result[canonicalIndex].path) == .orderedAscending {
+                result[index].allocatedSize = max(
+                    result[index].allocatedSize,
+                    result[canonicalIndex].allocatedSize
+                )
+                result[canonicalIndex].allocatedSize = 0
+                canonicalIndexByResourceIdentifier[identifier] = index
+            } else {
+                result[index].allocatedSize = 0
+            }
+        }
+        return result
+    }
+
     private func aggregateDirectories(
         root: URL,
         rootValues: URLResourceValues,
@@ -321,7 +373,7 @@ public struct FileScanner: Sendable {
             }
             let aggregate = aggregateByPath[directory.path, default: Aggregate()]
             let parent = directory.parentPath
-            guard parent == root.path || parent.hasPrefix(root.path + "/") else { continue }
+            guard Self.isWithinRoot(parent, rootPath: root.path) else { continue }
             var parentAggregate = aggregateByPath[parent, default: Aggregate()]
             parentAggregate.logical += aggregate.logical
             parentAggregate.allocated += aggregate.allocated
@@ -381,6 +433,13 @@ public struct FileScanner: Sendable {
                 count += 1
             }
         }
+    }
+
+    static func isWithinRoot(_ path: String, rootPath: String) -> Bool {
+        if rootPath == "/" {
+            return path.hasPrefix("/")
+        }
+        return path == rootPath || path.hasPrefix(rootPath + "/")
     }
 
     public static func category(

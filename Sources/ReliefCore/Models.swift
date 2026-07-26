@@ -357,14 +357,52 @@ public struct CategorySummary: Identifiable, Hashable, Sendable {
     }
 }
 
+public enum FileActivityPeriod: String, CaseIterable, Identifiable, Sendable {
+    case thisWeek
+    case thisMonth
+    case oneToSixMonths
+    case sixToTwelveMonths
+    case overAYear
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .thisWeek: "This week"
+        case .thisMonth: "This month"
+        case .oneToSixMonths: "1–6 months"
+        case .sixToTwelveMonths: "6–12 months"
+        case .overAYear: "Over a year"
+        }
+    }
+
+    public func contains(_ date: Date, now: Date) -> Bool {
+        let age = max(0, now.timeIntervalSince(date))
+        let day: TimeInterval = 86_400
+        switch self {
+        case .thisWeek:
+            return age <= 7 * day
+        case .thisMonth:
+            return age > 7 * day && age <= 30 * day
+        case .oneToSixMonths:
+            return age > 30 * day && age <= 180 * day
+        case .sixToTwelveMonths:
+            return age > 180 * day && age <= 365 * day
+        case .overAYear:
+            return age > 365 * day
+        }
+    }
+}
+
 public struct AgeBucket: Identifiable, Hashable, Sendable {
-    public var title: String
+    public var period: FileActivityPeriod
     public var size: Int64
     public var fileCount: Int
-    public var id: String { title }
+    public var id: FileActivityPeriod { period }
+    public var title: String { period.title }
 
-    public init(title: String, size: Int64, fileCount: Int) {
-        self.title = title
+    public init(period: FileActivityPeriod, size: Int64, fileCount: Int) {
+        self.period = period
         self.size = size
         self.fileCount = fileCount
     }
