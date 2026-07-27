@@ -46,20 +46,11 @@ struct PageScaffold<Actions: View, Content: View>: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
                 HStack(alignment: .top, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(title)
-                            .font(.largeTitle.weight(.bold))
-                            .lineLimit(1)
-                        Text(subtitle)
-                            .font(.title3)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-                    .layoutPriority(1)
-                    Spacer()
+                    PageHeading(title: title, subtitle: subtitle)
                     actions
                         .fixedSize(horizontal: true, vertical: false)
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
                 content
             }
             .padding(28)
@@ -87,23 +78,33 @@ struct WorkspaceHeader<Actions: View>: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 18) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title)
-                    .font(.largeTitle.weight(.bold))
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .layoutPriority(1)
+            PageHeading(title: title, subtitle: subtitle)
             actions
                 .fixedSize(horizontal: true, vertical: false)
         }
         .padding(28)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
         .background(ReliefTheme.background)
+    }
+}
+
+private struct PageHeading: View {
+    var title: String
+    var subtitle: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title)
+                .font(.largeTitle.weight(.bold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Text(subtitle)
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
     }
 }
 

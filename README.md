@@ -1,150 +1,113 @@
 # Relief
 
-Relief is a native disk-space analyzer, saved-scan browser, and cleanup manager for macOS 26. It combines fast filesystem metadata traversal, four connected ways to explore storage, immutable SQLite scans, opt-in duplicate verification, recoverable cleanup, and tightly bounded scheduled rules in one focused Mac app.
+Relief is a fast, native disk-space analyzer and cleanup manager for macOS 26. It combines deep filesystem scans, four connected ways to explore storage, immutable saved scans, duplicate analysis, recoverable cleanup, and tightly bounded automation in one focused Mac app.
 
-Relief is not a generic file browser, antivirus product, cloud optimizer, or irreversible “one-click cleaner.” It shows what is consuming storage, preserves the evidence from each scan, and keeps every destructive decision explicit and recoverable through macOS Trash.
+[![CI](https://github.com/dbuskariol/relief/actions/workflows/ci.yml/badge.svg)](https://github.com/dbuskariol/relief/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/dbuskariol/relief)](https://github.com/dbuskariol/relief/releases/latest)
+![macOS 26](https://img.shields.io/badge/macOS-26%2B-111111?logo=apple&logoColor=white)
 
-## See what is consuming space
+![Relief dashboard](Documentation/Screenshots/dashboard-0.2.1.jpg)
 
-Scan a chosen folder, volume, or the startup disk, then move through the result at any depth. Every Explore view shares the same folder, breadcrumb, search, type filter, activity filter, and native information inspector.
+Relief is not an irreversible one-click cleaner or a cloud optimizer. It shows where storage went, keeps each scan available for later comparison, and makes every file-changing action explicit and recoverable through macOS Trash.
 
-- Treemap sizes blocks by allocated space, labels blocks when room permits, and shows the pointed item’s name, path, type, size, file count, and share of the current folder.
-- List uses a native sortable table for names, allocated size, descendant file count, kind, and modification date.
-- Types groups descendant files by native content classification, then opens a navigable result table for the selected kind.
-- Activity groups descendant files by modification age, then opens a navigable result table for the selected period.
-- A single click opens folders in every view. Files remain selected for Info, Finder, reveal, and cleanup actions.
-- The Info control opens a native trailing inspector for the selected file or current folder without displacing the navigation sidebar.
-- The inspector has a stable column contract and the Explore controls keep one consistent two-row hierarchy, including during live window resizing.
-- Breadcrumbs and Up preserve the active view while moving through the saved hierarchy.
-- Search is scoped to the current folder and composes with type, activity, and minimum-size filters.
+## See where your disk went
 
-All directory sizes are scan-time aggregates. Relief reports both logical and filesystem-allocated size, uses the latter for disk-space visualizations, and keeps stable resource identifiers from double-counting hard-linked allocation.
+![Relief treemap](Documentation/Screenshots/explore-treemap-0.2.1.jpg)
 
-## Scan quickly without hiding the work
+Scan a folder, drive, or the startup volume, then move through the result at any depth. The treemap sizes every block by allocated space, labels useful blocks directly, and supplies native hover help with the item name, path, type, size, file count, and share of the current folder.
 
-An ordinary scan reads filesystem metadata, not file contents. `FileScanner` maintains a bounded directory queue and uses up to eight concurrent workers by default—the measured throughput knee on the development machine—rather than creating one unbounded task per directory. Each worker requests shallow directory batches with file type, size, dates, content type, resource identifier, package, hidden, and volume values prefetched by the filesystem.
+- Open folders with one click and move back through the same breadcrumb path.
+- Search the current folder and combine text, file-type, activity, and minimum-size filters.
+- Compare logical size with filesystem-allocated size.
+- Avoid double-counting hard-linked allocation through stable filesystem resource identifiers.
+- Open a native information inspector without replacing or shifting the navigation sidebar.
 
-The scan surface reports the current path, item count, logical size, allocated size, active elapsed time, determinate progress when the volume provides a credible capacity baseline, and an estimated time remaining after enough evidence exists. Progress updates are coalesced to 10 Hz so the interface does not compete with traversal.
+## Explore from every angle
 
-Pause and resume are engine states. Pausing preserves the directory queue, completed metadata, hard-link accounting, and suspended workers; resuming continues that same scan. Cancellation releases paused workers and is checked during traversal, aggregation, and persistence.
+| File types | File activity |
+| --- | --- |
+| ![Relief file-type view](Documentation/Screenshots/explore-types-0.2.1.jpg) | ![Relief activity view](Documentation/Screenshots/explore-activity-0.2.1.jpg) |
 
-On an 8-core Apple M2 MacBook Air, the current regression benchmark measured:
+Treemap, List, Types, and Activity are four views of the same saved hierarchy. Every view keeps the current folder, filters, breadcrumbs, and navigation state, and each category or time range opens into a navigable native table.
+
+- **Treemap** reveals relative space use immediately.
+- **List** provides a sortable native table for name, size, descendant count, kind, and modification date.
+- **Types** groups every descendant by native content classification.
+- **Activity** separates recent churn from files untouched for months or years.
+
+## Scan millions of files quickly
+
+Ordinary scans read filesystem metadata, not file contents. Relief uses a bounded directory queue with up to eight concurrent workers, filesystem-prefetched metadata, cooperative pause and resume, and progress publication capped at 10 Hz so the interface never competes with traversal.
+
+The scan view reports the current path, files found, logical and allocated size, active elapsed time, determinate percentage when macOS supplies a credible baseline, and an estimated time remaining after enough evidence exists. Duplicate hashing is deliberately deferred.
+
+Measured on an 8-core Apple M2 MacBook Air:
 
 | Target | Entries | Result |
 | --- | ---: | ---: |
 | `/Applications` metadata traversal | 438,613 | 5.98 s |
 | Startup-volume metadata traversal | 6,782,850 | 184.8 s |
-| Same startup-volume SQLite snapshot build | 6,782,850 | 18.47 s |
-| Saved query-store size | 6,782,850 | 1.811 GB |
+| SQLite snapshot construction | 6,782,850 | 18.47 s |
 
-The startup-volume traversal is 56% faster than the previous 418.9-second baseline on the same Mac. These measurements are regression evidence, not universal promises: storage hardware, filesystem cache state, directory shape, protected paths, and competing I/O all affect a run. Reproduce them with:
+The startup-volume result is 56% faster than the earlier 418.9-second baseline on the same Mac. These figures are regression evidence rather than universal promises; storage, cache state, directory shape, access, and competing I/O all affect a run.
 
-```sh
-swift run -c release ReliefScanBenchmark <folder> [workers]
-swift run -c release ReliefScanBenchmark --disk-index <folder>
-```
+## Find space worth reviewing
 
-## Reopen large scans without rebuilding them in memory
+![Relief storage insights](Documentation/Screenshots/insights-0.2.1.jpg)
 
-Completed scans stream into a normalized SQLite database in a temporary file and are atomically published only after their rows, metadata, bounded overview, and navigation indexes are complete. SQLite is Relief’s only saved-scan format.
+Insights turns a scan into useful starting points: largest files, older large files, storage by file kind, and opt-in byte-identical duplicate groups.
 
-Opening a saved scan does not decode millions of `FileEntry` values. The app retains only the current folder, bounded overview lists, and the current progressively paged result set. Folder navigation uses a partial directory-path index and a covering parent/size/name index. Search and facet queries run against the immutable scan database away from the main actor, are cancellable, and begin with 250 results. Users can request additional 250-item pages up to a 5,000-result interface safety ceiling.
+Duplicate analysis narrows candidates by size, compares their first and last 64 KiB, then streams complete SHA-256 only for files that still match. Relief never calls two files duplicates until their complete content hashes agree, and file contents never leave the Mac.
 
-Snapshots remain historical evidence. Relief never rewrites an old scan to imply that the live filesystem still matches it.
+## Clean up without surprises
 
-## Find useful cleanup opportunities
+![Relief cleanup review](Documentation/Screenshots/cleanup-0.2.1.jpg)
 
-Insights turns the open scan into reviewable starting points:
+Cleanup is a review workflow, not a deletion shortcut. Immediately before moving a selected file to Trash, Relief revalidates its live path, type, size, modification time, approved root, protected-path policy, and the run's item and byte limits.
 
-- largest files;
-- large files not modified for at least six months;
-- storage totals by file kind;
-- opt-in byte-identical duplicate groups.
+- Nothing is permanently deleted and Relief never empties Trash.
+- Changed, missing, protected, or out-of-root files are skipped.
+- Every success, partial result, and failure remains visible in History.
+- The immutable saved scan remains untouched.
 
-Duplicate analysis is deliberately separate from scanning. Relief groups regular files by logical size, compares the first and last 64 KiB, and streams full SHA-256 only for candidates that still match. File contents are never mapped wholesale into memory, and no file is called a duplicate until its complete content hash matches.
+## Automate narrowly
 
-Cleanup is a review workflow. Selected files are revalidated against the live filesystem immediately before Relief moves them to macOS Trash. Relief never empties Trash and never directly unlinks a cleanup candidate.
+![Relief cleanup rule editor](Documentation/Screenshots/automation-rule-0.2.1.jpg)
 
-Cleanup candidates are disclosed in 100-item pages, and suggested status is indexed once per presentation update. This bounds native table construction for very large scans while preserving the complete query-backed candidate set and explicit selection workflow.
+Cleanup rules combine explicit folders with age, size, extension, kind, name, path, regular expression, visibility, package, exclusion, power, item-count, and byte-count filters. Rules can run manually, hourly, daily, weekly, monthly, or on a custom interval.
 
-Before a move, Relief verifies that the item:
-
-1. remains inside the explicitly approved cleanup root;
-2. is not beneath a protected system prefix;
-3. is still a regular file;
-4. still has the scanned logical size;
-5. has not materially changed modification time;
-6. remains inside the run’s item and byte limits.
-
-Failures are recorded per item, successful and partial runs remain distinguishable, and the saved scan is left untouched.
-
-## Automate narrowly, not blindly
-
-Cleanup rules combine explicit roots with granular filters:
-
-- minimum and maximum size;
-- minimum age;
-- extension and file kind;
-- name and path substrings;
-- regular expressions;
-- hidden-file and package policy;
-- excluded path prefixes;
-- maximum item and byte counts;
-- battery and Low Power Mode policy;
-- manual, hourly, daily, weekly, monthly, or interval schedules;
-- review-only or move-to-Trash action.
-
-`Review only` is the default. Every rule can be previewed before it is enabled. A short-lived signed `SMAppService` LaunchAgent evaluates due rules, resolves the saved security-scoped roots, performs bounded work, records history, and exits. Relief does not install a daemon, privileged helper, kernel extension, or system extension.
-
-## Access and permissions
-
-Relief uses two separate macOS authorization mechanisms:
-
-| Access | Purpose |
-| --- | --- |
-| Selected folder or volume | A native open panel creates a persistent security-scoped bookmark so Relief can reuse that exact approved scan or cleanup root |
-| Full Disk Access | Enables complete startup-volume scans of protected Mail, Messages, Safari, and application data that macOS would otherwise deny |
-| Login Items | Allows macOS to launch the short-lived scheduled-cleanup agent when scheduled rules are enabled |
-
-Full Disk Access is controlled only by macOS. Relief probes effective readiness, reports protected locations skipped by a scan, and opens the exact System Settings pane, but it cannot grant or toggle the permission itself. A folder bookmark does not bypass Full Disk Access, and Full Disk Access never replaces cleanup-root containment.
+Review only is the default. Scheduled work uses a signed, short-lived `SMAppService` LaunchAgent that resolves the saved folder authorization, evaluates bounded rules, records the result, and exits. Relief installs no daemon, privileged helper, kernel extension, or system extension.
 
 ## Native Mac controls
 
-Relief uses SwiftUI `NavigationSplitView`, native toolbars, segmented controls, tables, inspectors, menus, alerts, settings, open panels, materials, SF Symbols, keyboard focus, accessibility descriptions, and `MenuBarExtra`. The sidebar, title hierarchy, spacing, materials, permission presentation, and release workflow follow the same native design system as Reccy and Delta.
+| Information inspector | Permissions |
+| --- | --- |
+| ![Relief information inspector](Documentation/Screenshots/explore-inspector-0.2.1.jpg) | ![Relief permission settings](Documentation/Screenshots/settings-permissions-0.2.1.jpg) |
 
-Use Command-N for a new scan, Command-Shift-P to pause or resume, Command-. to cancel, Command-, for Settings, and Command-1 through Command-4 for Dashboard, Explore, Insights, and Cleanup.
+Relief uses native SwiftUI navigation, toolbars, segmented controls, tables, inspectors, Settings, alerts, menus, file panels, materials, SF Symbols, keyboard focus, accessibility descriptions, and `MenuBarExtra`.
 
-Settings controls traversal policy, the menu-bar surface, tooltips, scheduled cleanup registration, permissions, saved-data visibility, and signed updates. The menu-bar surface starts scans, reports live state, and provides pause, resume, cancel, and main-window access without duplicating the underlying workflow.
+Use **Command-N** for a new scan, **Command-Shift-P** to pause or resume, **Command-.** to cancel, **Command-,** for Settings, and **Command-1** through **Command-4** for Dashboard, Explore, Insights, and Cleanup.
+
+Selected folders use local security-scoped bookmarks. Full Disk Access is optional for ordinary selected-folder scans and required for complete coverage of protected Mail, Messages, Safari, and application data on the startup volume. Only macOS can grant it; Relief checks effective access and opens the exact System Settings pane without pretending approval exists.
+
+## Saved scans and privacy
+
+Completed scans stream into normalized SQLite databases and are published atomically only after their metadata, hierarchy, overview, and navigation indexes are complete. Opening a scan loads only the current folder and bounded result pages; millions of entries do not have to be rebuilt as an in-memory object graph.
+
+File names, paths, metadata, hashes, snapshots, cleanup rules, and history stay on the Mac. Relief has no account, analytics, advertising, tracking, telemetry, or cloud scan path. Network access is limited to the signed Sparkle update feed.
 
 ## Architecture
 
-Relief targets macOS 26 only. There are no availability branches, alternate legacy persistence paths, pre-release migrations, or compatibility interfaces.
+Relief targets macOS 26 only. There are no legacy persistence readers, compatibility interfaces, or migration paths.
 
 | Component | Responsibility |
 | --- | --- |
-| `Relief` | SwiftUI/AppKit app, workspaces, native inspector and table navigation, scan orchestration, settings, menu bar, and Sparkle updates |
-| `ReliefCore` | Sendable models, bounded scanner, immutable SQLite snapshots, analysis, duplicate hashing, cleanup, schedules, bookmarks, power policy, and persistence |
-| `ReliefAgent` | Short-lived Service Management LaunchAgent that evaluates due rules, runs bounded work, records results, and exits |
-| SQLite snapshot | Query-only saved hierarchy, scan metadata, bounded overview, and indexed navigation/search source |
+| `Relief` | SwiftUI/AppKit app, workspaces, native navigation and inspectors, scan orchestration, Settings, menu bar, and Sparkle updates |
+| `ReliefCore` | Sendable models, bounded scanner, SQLite snapshots, analysis, duplicate hashing, cleanup, scheduling, bookmarks, and power policy |
+| `ReliefAgent` | Short-lived Service Management agent that evaluates due rules, performs bounded work, records results, and exits |
+| SQLite snapshot | Immutable saved hierarchy and indexed source for navigation, search, facets, insights, and cleanup review |
 
-Application state is isolated to `@MainActor`; the scan controller, snapshot store, and each disk query store are actors; values crossing isolation boundaries are `Sendable`; and each long-running UI operation has one owned cancellable task. `OSSignposter` intervals cover scan, duplicate, and cleanup work for Instruments.
-
-Operational records live under `~/Library/Application Support/Relief`:
-
-- `Snapshots/*.reliefscan`: immutable SQLite saved scans;
-- `ScanRoots.json`: recently approved interactive scan roots;
-- `CleanupRules.json`: cleanup definitions and approved root bookmarks;
-- `CleanupHistory.json`: bounded preview and run history.
-
-These records are not backups. User files remain at their original paths or in macOS Trash.
-
-Read [Architecture](Documentation/ARCHITECTURE.md) for the scan pipeline, query model, concurrency ownership, authorization boundary, and cleanup invariants.
-
-## Privacy
-
-File names, paths, metadata, hashes, scans, cleanup rules, and history stay on the Mac. Relief has no account, analytics, advertising, tracking, telemetry, or cloud scan service. The bundled privacy manifest declares no collected data. Network access is limited to the signed Sparkle update feed.
-
-APFS clones can share physical extents that public file-level allocated-size metadata cannot attribute precisely. Relief reports the filesystem’s allocated-size values and does not invent block-sharing precision.
+Application state is isolated to `@MainActor`; scanning, persistence, and saved-scan queries run through actors away from the interface; and long-running work has one owned, cancellable task. Read [Architecture](Documentation/ARCHITECTURE.md) for the complete concurrency, persistence, authorization, and cleanup design.
 
 ## Install
 
@@ -152,11 +115,11 @@ Relief requires macOS 26 or later.
 
 1. Download the notarized DMG from the [latest release](https://github.com/dbuskariol/relief/releases/latest).
 2. Open the DMG and drag Relief to Applications.
-3. Open Relief from Applications.
-4. For a complete startup-volume scan, use Settings → Permissions → System Settings and enable Relief in Full Disk Access.
-5. Start a scan, inspect the reported access issues, and review cleanup candidates before changing files.
+3. Open Relief and choose a folder, volume, or the startup disk.
+4. For complete startup-volume coverage, use **Settings → Permissions → System Settings** and enable Relief in Full Disk Access.
+5. Review scan access issues and cleanup candidates before changing files.
 
-Public releases include a notarized DMG, an EdDSA-signed Sparkle ZIP, external release notes, `SHA256SUMS`, and a machine-readable release manifest.
+Public releases also include an EdDSA-signed Sparkle ZIP, external release notes, `SHA256SUMS`, and a machine-readable provenance manifest.
 
 ## Build and verify
 
@@ -172,21 +135,13 @@ swift test
 Scripts/verify-ci.sh
 ```
 
-`Scripts/verify-ci.sh` is the certificate-free gate. It runs the complete Swift suite, regenerates and validates the Xcode project, builds Debug and Release, and checks privacy, entitlements, bundle metadata, scripts, signing assumptions, and packaged structure. GitHub runs the same gate on native Apple-silicon and Intel macOS 26 runners.
-
-Executable DerivedData lives under `~/Library/Developer/Xcode/DerivedData/Relief`, never inside the checkout. For a stable Apple Development or Developer ID-signed local installation:
-
-```sh
-Scripts/install-development.sh
-```
-
-macOS privacy grants are tied to app identity. An ad-hoc build is suitable for compilation and unit tests, but repeatedly replacing an installed app with a differently signed build can invalidate Full Disk Access and saved authorization behavior.
+`Scripts/verify-ci.sh` runs the full Swift suite, regenerates and validates the Xcode project, builds Debug and Release, and checks privacy, entitlements, bundle metadata, scripts, signing assumptions, and packaged structure. GitHub runs the same gate on native Apple-silicon and Intel macOS 26 runners.
 
 ## Release trust
 
-The release pipeline builds a universal Hardened Runtime archive, validates production entitlements and nested code, requires Developer ID signing, notarizes and staples both app and DMG, signs the Sparkle archive with the product-specific `relief-ed25519` key, verifies that key against the public key embedded in the app, checks Gatekeeper, validates the external release notes and appcast, and emits checksums plus machine-readable provenance.
+The release pipeline builds a universal Hardened Runtime archive, verifies nested code and production entitlements, requires Developer ID signing, notarizes and staples the app and DMG, signs the Sparkle archive with EdDSA, verifies the embedded update key, checks Gatekeeper, and publishes checksums plus machine-readable provenance.
 
-See [Releasing](Documentation/RELEASING.md) for rehearsal, finalization, publication, and verification gates.
+See [Releasing](Documentation/RELEASING.md) for rehearsal, publication, and verification gates.
 
 ## Documentation
 
@@ -197,4 +152,4 @@ See [Releasing](Documentation/RELEASING.md) for rehearsal, finalization, publica
 
 ## Status
 
-Relief 0.2.0 is the current release. The native scan, pause/resume, immutable saved-scan, four-view Explore, search and facets, insights, duplicate verification, cleanup review, scheduled-rule, permissions, settings, menu-bar, signing, notarization, and Sparkle architectures are implemented. Performance figures above are measured local regression evidence; production acceptance still requires the exact signed release artifact, Gatekeeper, Sparkle, installed-app interaction, and both Apple-silicon and Intel CI gates.
+Relief 0.2.1 is the current release. Native scanning, pause and resume, immutable saved scans, four-view exploration, search and facets, duplicate verification, review-first cleanup, scheduled rules, permissions, menu-bar control, signing, notarization, and Sparkle updates are implemented.
