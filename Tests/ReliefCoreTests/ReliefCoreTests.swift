@@ -301,7 +301,7 @@ struct SnapshotStoreTests {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = SnapshotStore(directory: directory)
-        let snapshot = ScanSnapshot.demo()
+        let snapshot = makeDemoSnapshot()
 
         let saved = try await store.save(snapshot)
         let index = try await store.index(id: snapshot.id)
@@ -325,6 +325,19 @@ struct SnapshotStoreTests {
 
         try await store.delete(id: snapshot.id)
         #expect(try await store.summaries().isEmpty)
+    }
+
+    @Test("Corrupt snapshot files fail closed")
+    func corruptSnapshotFailsClosed() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let badURL = directory.appendingPathComponent("\(UUID().uuidString).reliefscan")
+        try Data("not-a-sqlite-db".utf8).write(to: badURL)
+
+        let index = DiskSnapshotIndex(url: badURL)
+        await #expect(throws: Error.self) {
+            _ = try await index.metadata()
+        }
     }
 
     @Test("Large SQLite snapshots report bounded save progress")
@@ -374,7 +387,7 @@ struct SnapshotStoreTests {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let now = Date(timeIntervalSince1970: 2_000_000_000)
-        let snapshot = ScanSnapshot.demo(now: now)
+        let snapshot = makeDemoSnapshot(now: now)
         let index = DiskSnapshotIndex(
             url: directory.appendingPathComponent("snapshot.sqlite")
         )
@@ -635,6 +648,32 @@ struct CleanupPolicyTests {
         #expect(run.processedItems == 0)
         #expect(FileManager.default.fileExists(atPath: file.path))
     }
+
+    @Test("Cleanup skips files whose size changed since scan and rejects directories")
+    func revalidatesLiveFilesBeforeTrash() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("changed.bin")
+        let folder = root.appendingPathComponent("subfolder", isDirectory: true)
+        try Data([1, 2, 3, 4]).write(to: file)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        let rule = CleanupRule(
+            name: "Revalidate",
+            roots: [FileLocation(path: root.path)],
+            filter: CleanupFilter(),
+            action: .moveToTrash
+        )
+        let staleEntry = FileEntry(path: file.path, logicalSize: 100)
+        let folderEntry = FileEntry(path: folder.path, isDirectory: true, logicalSize: 0)
+        let run = CleanupEngine().execute(rule: rule, candidates: [staleEntry, folderEntry])
+
+        #expect(run.status == .failed)
+        #expect(run.processedItems == 0)
+        #expect(run.messages.count == 2)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(FileManager.default.fileExists(atPath: folder.path))
+    }
 }
 
 @Suite("Scheduling")
@@ -668,6 +707,42 @@ struct ScheduleTests {
         rule.isEnabled = false
         #expect(!RuleScheduleEvaluator().isDue(rule, now: now))
     }
+}
+
+private func makeDemoSnapshot(now: Date = .now) -> ScanSnapshot {
+    let root = "/Users/demo"
+    let files: [FileEntry] = [
+        FileEntry(path: "\(root)/Movies", isDirectory: true, logicalSize: 76_000_000_000, allocatedSize: 76_000_000_000, descendantFileCount: 3, category: .folder),
+        FileEntry(path: "\(root)/Movies/Archive.mov", logicalSize: 42_000_000_000, modifiedAt: now.addingTimeInterval(-86_400 * 400), category: .movie),
+        FileEntry(path: "\(root)/Movies/Launch.mp4", logicalSize: 25_000_000_000, modifiedAt: now.addingTimeInterval(-86_400 * 12), category: .movie),
+        FileEntry(path: "\(root)/Movies/Capture.mov", logicalSize: 9_000_000_000, modifiedAt: now.addingTimeInterval(-86_400 * 3), category: .movie),
+        FileEntry(path: "\(root)/Developer", isDirectory: true, logicalSize: 51_000_000_000, allocatedSize: 51_000_000_000, descendantFileCount: 8_420, category: .folder),
+        FileEntry(path: "\(root)/Developer/DerivedData", isDirectory: true, logicalSize: 31_000_000_000, allocatedSize: 31_000_000_000, descendantFileCount: 5_280, modifiedAt: now.addingTimeInterval(-86_400 * 5), category: .folder),
+        FileEntry(path: "\(root)/Developer/node_modules", isDirectory: true, logicalSize: 20_000_000_000, allocatedSize: 20_000_000_000, descendantFileCount: 3_140, modifiedAt: now.addingTimeInterval(-86_400 * 40), category: .folder),
+        FileEntry(path: "\(root)/Photos", isDirectory: true, logicalSize: 33_000_000_000, allocatedSize: 33_000_000_000, descendantFileCount: 1_240, category: .folder),
+        FileEntry(path: "\(root)/Documents", isDirectory: true, logicalSize: 8_000_000_000, allocatedSize: 8_000_000_000, descendantFileCount: 620, category: .folder),
+        FileEntry(path: "\(root)/Downloads", isDirectory: true, logicalSize: 17_000_000_000, allocatedSize: 17_000_000_000, descendantFileCount: 206, category: .folder),
+        FileEntry(path: "\(root)/Downloads/Xcode.xip", logicalSize: 12_000_000_000, modifiedAt: now.addingTimeInterval(-86_400 * 90), category: .archive),
+        FileEntry(path: "\(root)/Downloads/Install.dmg", logicalSize: 5_000_000_000, modifiedAt: now.addingTimeInterval(-86_400 * 65), category: .archive)
+    ]
+    let total = files.filter { $0.parentPath == root }.reduce(0) { $0 + $1.effectiveSize }
+    let rootEntry = FileEntry(
+        path: root,
+        name: "Macintosh HD",
+        isDirectory: true,
+        logicalSize: total,
+        allocatedSize: total,
+        descendantFileCount: 10_489,
+        category: .folder
+    )
+    return ScanSnapshot(
+        rootPath: root,
+        volumeName: "Macintosh HD",
+        startedAt: now.addingTimeInterval(-4.8),
+        finishedAt: now,
+        options: ScanOptions(),
+        entries: [rootEntry] + files
+    )
 }
 
 private func makeTemporaryDirectory() throws -> URL {

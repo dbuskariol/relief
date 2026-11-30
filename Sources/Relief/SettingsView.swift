@@ -98,7 +98,7 @@ struct SettingsView: View {
                 SettingsDivider()
                 SettingsToggleRow(
                     title: "Show button and file tooltips",
-                    detail: "Show concise Reccy-style help after pointing at controls, file rows, and treemap blocks.",
+                    detail: "Show concise help after pointing at controls, file rows, and treemap blocks.",
                     systemImage: "info.bubble",
                     isOn: $showsTooltips
                 )
@@ -314,18 +314,13 @@ private struct SettingsCard<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(title)
-                .font(.headline)
-            content
+        ReliefCard {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(title)
+                    .font(.headline)
+                content
+            }
         }
-        .padding(20)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(ReliefTheme.border, lineWidth: 0.5)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

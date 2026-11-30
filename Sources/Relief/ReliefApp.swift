@@ -159,6 +159,8 @@ private struct ReliefMenuBarView: View {
                 } label: {
                     Image(systemName: "arrow.triangle.2.circlepath")
                 }
+                .disabled(!softwareUpdates.canCheckForUpdates)
+                .accessibilityLabel("Check for Updates")
                 .help("Check for Updates")
             }
         }

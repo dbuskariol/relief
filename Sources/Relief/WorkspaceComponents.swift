@@ -6,7 +6,6 @@ enum ReliefTheme {
     static let panel = Color(nsColor: .controlBackgroundColor)
     static let border = Color(nsColor: .separatorColor).opacity(0.45)
     static let badge = Color(nsColor: .tertiarySystemFill)
-    static let raised = Color(nsColor: .underPageBackgroundColor)
 
     static func color(for category: FileCategory) -> Color {
         switch category {
@@ -20,6 +19,16 @@ enum ReliefTheme {
         case .movie: .red
         case .system: .gray
         case .other: .teal
+        }
+    }
+
+    static func color(for period: FileActivityPeriod) -> Color {
+        switch period {
+        case .thisWeek: .mint
+        case .thisMonth: .cyan
+        case .oneToSixMonths: .blue
+        case .sixToTwelveMonths: .orange
+        case .overAYear: .red
         }
     }
 }
@@ -138,6 +147,7 @@ struct StatPanel: View {
                     .frame(width: 38, height: 38)
                     .foregroundStyle(tint)
                     .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(value)
                         .font(.title3.weight(.semibold))
@@ -170,6 +180,7 @@ struct EmptyWorkspace: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 58, height: 58)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .accessibilityHidden(true)
             VStack(spacing: 6) {
                 Text(title)
                     .font(.title2.weight(.semibold))
@@ -233,6 +244,7 @@ struct SystemAccessNotice: View {
                 .font(.title3)
                 .foregroundStyle(.orange)
                 .frame(width: 28)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Full Disk Access needs attention")
                     .font(.headline)
@@ -279,5 +291,6 @@ struct EntryIcon: View {
         Image(systemName: entry.isDirectory ? "folder.fill" : entry.category.symbol)
             .foregroundStyle(ReliefTheme.color(for: entry.category))
             .frame(width: 18)
+            .accessibilityHidden(true)
     }
 }

@@ -7,8 +7,9 @@ struct CleanupView: View {
 
     var body: some View {
         @Bindable var model = model
+        let now = Date()
         let entries = cleanupEntries
-        let suggestedEntryIDs = Set(entries.lazy.filter(isSuggested).map(\.id))
+        let suggestedEntryIDs = Set(entries.lazy.filter { isSuggested($0, now: now) }.map(\.id))
         VStack(spacing: 0) {
             WorkspaceHeader(
                 title: "Cleanup",
@@ -96,7 +97,7 @@ struct CleanupView: View {
                                 }
                                 .width(min: 280, ideal: 520)
                                 TableColumn("Reason") { entry in
-                                    Text(reason(for: entry))
+                                    Text(reason(for: entry, now: now))
                                         .foregroundStyle(
                                             suggestedEntryIDs.contains(entry.id) ? .orange : .secondary
                                         )
@@ -158,23 +159,23 @@ struct CleanupView: View {
         Array(cleanupEntries.prefix(visibleLimit))
     }
 
-    private func isSuggested(_ entry: FileEntry) -> Bool {
-        let old = entry.modifiedAt.map { Date().timeIntervalSince($0) > 180 * 86_400 } ?? false
+    private func isSuggested(_ entry: FileEntry, now: Date) -> Bool {
+        let old = entry.modifiedAt.map { now.timeIntervalSince($0) > 180 * 86_400 } ?? false
         let disposableDeveloperPath = entry.path.contains("/DerivedData/")
             || entry.path.contains("/node_modules/")
         let oldDownload = entry.path.contains("/Downloads/")
-            && (entry.modifiedAt.map { Date().timeIntervalSince($0) > 30 * 86_400 } ?? false)
+            && (entry.modifiedAt.map { now.timeIntervalSince($0) > 30 * 86_400 } ?? false)
         return old || disposableDeveloperPath || oldDownload
     }
 
-    private func reason(for entry: FileEntry) -> String {
+    private func reason(for entry: FileEntry, now: Date) -> String {
         if entry.path.contains("/DerivedData/") { return "Derived data" }
         if entry.path.contains("/node_modules/") { return "Dependency cache" }
         if entry.path.contains("/Downloads/") { return "Download" }
-        if let modifiedAt = entry.modifiedAt, Date().timeIntervalSince(modifiedAt) > 365 * 86_400 {
+        if let modifiedAt = entry.modifiedAt, now.timeIntervalSince(modifiedAt) > 365 * 86_400 {
             return "Over a year old"
         }
-        if let modifiedAt = entry.modifiedAt, Date().timeIntervalSince(modifiedAt) > 180 * 86_400 {
+        if let modifiedAt = entry.modifiedAt, now.timeIntervalSince(modifiedAt) > 180 * 86_400 {
             return "Over 6 months old"
         }
         return "Large file"

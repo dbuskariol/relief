@@ -4,6 +4,7 @@ import SwiftUI
 struct ContentView: View {
     @Environment(ReliefAppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         NavigationSplitView {
@@ -51,6 +52,7 @@ struct ContentView: View {
                         Image(systemName: "xmark")
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss notice")
                     .help("Dismiss")
                 }
                 .padding(.horizontal, 14)
@@ -59,10 +61,10 @@ struct ContentView: View {
                 .overlay(Capsule().stroke(ReliefTheme.border))
                 .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
                 .padding(.bottom, 18)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.easeOut(duration: 0.18), value: model.notice)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.notice)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 model.refreshSystemAccess()

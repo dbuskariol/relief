@@ -49,6 +49,25 @@ public actor DiskSnapshotIndex {
         -1,
         to: sqlite3_destructor_type.self
     )
+    private static let entryColumns = """
+        entry_id, path, name, flags, logical_size, allocated_size,
+        descendant_count, modified_at, created_at, category
+        """
+    private static let prefixedEntryColumns = """
+        e.entry_id, e.path, e.name, e.flags, e.logical_size,
+        e.allocated_size, e.descendant_count, e.modified_at,
+        e.created_at, e.category
+        """
+    private static let subtreeCTE = """
+        WITH RECURSIVE subtree(row_id) AS (
+            SELECT row_id FROM entries
+            WHERE path = ? AND (flags & 1) != 0
+            UNION ALL
+            SELECT child.row_id
+            FROM entries AS child
+            JOIN subtree AS parent ON child.parent_id = parent.row_id
+        )
+        """
 
     private let url: URL
     private var readDatabase: SQLiteDatabase?
@@ -69,8 +88,7 @@ public actor DiskSnapshotIndex {
     public func directory(at path: String) throws -> FileEntry? {
         let statement = try reader().prepare(
             """
-            SELECT entry_id, path, name, flags, logical_size, allocated_size,
-                   descendant_count, modified_at, created_at, category
+            SELECT \(Self.entryColumns)
             FROM entries
             WHERE path = ? AND (flags & 1) != 0
             LIMIT 1
@@ -92,8 +110,7 @@ public actor DiskSnapshotIndex {
 
         let statement = try database.prepare(
             """
-            SELECT entry_id, path, name, flags, logical_size, allocated_size,
-                   descendant_count, modified_at, created_at, category
+            SELECT \(Self.entryColumns)
             FROM entries
             WHERE parent_id = ?
             ORDER BY allocated_size DESC, name COLLATE NOCASE, path
@@ -119,8 +136,8 @@ public actor DiskSnapshotIndex {
             { try $0.bindText(scopePath, at: $1) },
             { try $0.bindInt64(minimumSize, at: $1) },
         ]
-        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            for term in query.split(whereSeparator: \.isWhitespace) {
+        if let trimmed = query.nilIfBlank {
+            for term in trimmed.split(whereSeparator: \.isWhitespace) {
                 clauses.append("e.path LIKE ? ESCAPE '\\' COLLATE NOCASE")
                 let pattern = "%\(Self.escapeLike(String(term)))%"
                 binders.append { try $0.bindText(pattern, at: $1) }
@@ -132,31 +149,16 @@ public actor DiskSnapshotIndex {
             binders.append { try $0.bindInt64(Int64(categoryNumber), at: $1) }
         }
         if let activityPeriod {
-            let range = Self.dateRange(for: activityPeriod, now: now)
-            if let newerThan = range.newerThan {
-                clauses.append("COALESCE(e.modified_at, ?) >= ?")
-                binders.append { try $0.bindDouble(now.timeIntervalSinceReferenceDate, at: $1) }
-                binders.append { try $0.bindDouble(newerThan.timeIntervalSinceReferenceDate, at: $1) }
-            }
-            if let olderThan = range.olderThan {
-                clauses.append("COALESCE(e.modified_at, ?) < ?")
-                binders.append { try $0.bindDouble(now.timeIntervalSinceReferenceDate, at: $1) }
-                binders.append { try $0.bindDouble(olderThan.timeIntervalSinceReferenceDate, at: $1) }
+            let (activityClauses, values) = Self.activityClauses(for: activityPeriod, now: now)
+            clauses.append(contentsOf: activityClauses)
+            for value in values {
+                binders.append { try $0.bindDouble(value, at: $1) }
             }
         }
         let statement = try database.prepare(
             """
-            WITH RECURSIVE subtree(row_id) AS (
-                SELECT row_id FROM entries
-                WHERE path = ? AND (flags & 1) != 0
-                UNION ALL
-                SELECT child.row_id
-                FROM entries AS child
-                JOIN subtree AS parent ON child.parent_id = parent.row_id
-            )
-            SELECT e.entry_id, e.path, e.name, e.flags, e.logical_size,
-                   e.allocated_size, e.descendant_count, e.modified_at,
-                   e.created_at, e.category
+            \(Self.subtreeCTE)
+            SELECT \(Self.prefixedEntryColumns)
             FROM entries AS e
             JOIN subtree ON subtree.row_id = e.row_id
             WHERE \(clauses.joined(separator: " AND "))
@@ -182,28 +184,13 @@ public actor DiskSnapshotIndex {
         var clauses = ["(e.flags & 1) = 0"]
         var dateValues: [Double] = []
         if let activityPeriod {
-            let range = Self.dateRange(for: activityPeriod, now: now)
-            if let newerThan = range.newerThan {
-                clauses.append("COALESCE(e.modified_at, ?) >= ?")
-                dateValues.append(now.timeIntervalSinceReferenceDate)
-                dateValues.append(newerThan.timeIntervalSinceReferenceDate)
-            }
-            if let olderThan = range.olderThan {
-                clauses.append("COALESCE(e.modified_at, ?) < ?")
-                dateValues.append(now.timeIntervalSinceReferenceDate)
-                dateValues.append(olderThan.timeIntervalSinceReferenceDate)
-            }
+            let (activityClauses, values) = Self.activityClauses(for: activityPeriod, now: now)
+            clauses.append(contentsOf: activityClauses)
+            dateValues.append(contentsOf: values)
         }
         let statement = try reader().prepare(
             """
-            WITH RECURSIVE subtree(row_id) AS (
-                SELECT row_id FROM entries
-                WHERE path = ? AND (flags & 1) != 0
-                UNION ALL
-                SELECT child.row_id
-                FROM entries AS child
-                JOIN subtree AS parent ON child.parent_id = parent.row_id
-            )
+            \(Self.subtreeCTE)
             SELECT e.category, SUM(e.allocated_size), COUNT(*)
             FROM entries AS e
             JOIN subtree ON subtree.row_id = e.row_id
@@ -245,14 +232,7 @@ public actor DiskSnapshotIndex {
         let year = now.addingTimeInterval(-365 * day).timeIntervalSinceReferenceDate
         let statement = try reader().prepare(
             """
-            WITH RECURSIVE subtree(row_id) AS (
-                SELECT row_id FROM entries
-                WHERE path = ? AND (flags & 1) != 0
-                UNION ALL
-                SELECT child.row_id
-                FROM entries AS child
-                JOIN subtree AS parent ON child.parent_id = parent.row_id
-            )
+            \(Self.subtreeCTE)
             SELECT
                 CASE
                     WHEN COALESCE(e.modified_at, ?) >= ? THEN 0
@@ -301,8 +281,7 @@ public actor DiskSnapshotIndex {
         guard limit > 0 else { return [] }
         var sql =
             """
-            SELECT entry_id, path, name, flags, logical_size, allocated_size,
-                   descendant_count, modified_at, created_at, category
+            SELECT \(Self.entryColumns)
             FROM entries
             WHERE (flags & 1) = 0 AND allocated_size >= ?
             """
@@ -326,9 +305,7 @@ public actor DiskSnapshotIndex {
     ) throws -> [FileEntry] {
         let statement = try reader().prepare(
             """
-            SELECT e.entry_id, e.path, e.name, e.flags, e.logical_size,
-                   e.allocated_size, e.descendant_count, e.modified_at,
-                   e.created_at, e.category
+            SELECT \(Self.prefixedEntryColumns)
             FROM entries AS e
             JOIN (
                 SELECT logical_size
@@ -360,29 +337,16 @@ public actor DiskSnapshotIndex {
         seen.reserveCapacity(rule.limits.maximumItems)
 
         for location in rule.roots {
-            let path = URL(fileURLWithPath: location.path).standardizedFileURL.path
-            guard path == metadata.rootPath
-                    || path.hasPrefix(metadata.rootPath == "/" ? "/" : metadata.rootPath + "/")
-                    || metadata.rootPath.hasPrefix(path == "/" ? "/" : path + "/")
-            else {
+            let path = FilePath.standardized(location.path)
+            let rootWithinLocation = FilePath.isStandardizedDescendant(metadata.rootPath, of: path)
+            guard rootWithinLocation || FilePath.isStandardizedDescendant(path, of: metadata.rootPath) else {
                 continue
             }
-            let scope = metadata.rootPath.hasPrefix(path == "/" ? "/" : path + "/")
-                ? metadata.rootPath
-                : path
+            let scope = rootWithinLocation ? metadata.rootPath : path
             let statement = try reader().prepare(
                 """
-                WITH RECURSIVE subtree(row_id) AS (
-                    SELECT row_id FROM entries
-                    WHERE path = ? AND (flags & 1) != 0
-                    UNION ALL
-                    SELECT child.row_id
-                    FROM entries AS child
-                    JOIN subtree AS parent ON child.parent_id = parent.row_id
-                )
-                SELECT e.entry_id, e.path, e.name, e.flags, e.logical_size,
-                       e.allocated_size, e.descendant_count, e.modified_at,
-                       e.created_at, e.category
+                \(Self.subtreeCTE)
+                SELECT \(Self.prefixedEntryColumns)
                 FROM entries AS e
                 JOIN subtree ON subtree.row_id = e.row_id
                 WHERE (e.flags & 1) = 0
@@ -495,6 +459,27 @@ public actor DiskSnapshotIndex {
             .replacingOccurrences(of: "_", with: "\\_")
     }
 
+    private static func activityClauses(
+        for period: FileActivityPeriod,
+        now: Date
+    ) -> (clauses: [String], values: [Double]) {
+        let range = dateRange(for: period, now: now)
+        let referenceTime = now.timeIntervalSinceReferenceDate
+        var clauses: [String] = []
+        var values: [Double] = []
+        if let newerThan = range.newerThan {
+            clauses.append("COALESCE(e.modified_at, ?) >= ?")
+            values.append(referenceTime)
+            values.append(newerThan.timeIntervalSinceReferenceDate)
+        }
+        if let olderThan = range.olderThan {
+            clauses.append("COALESCE(e.modified_at, ?) < ?")
+            values.append(referenceTime)
+            values.append(olderThan.timeIntervalSinceReferenceDate)
+        }
+        return (clauses, values)
+    }
+
     private static func dateRange(
         for period: FileActivityPeriod,
         now: Date
@@ -544,6 +529,29 @@ public actor DiskSnapshotIndex {
             }
         }
 
+        try await Self.writeDatabase(
+            at: temporary,
+            from: snapshot,
+            progress: progress
+        )
+
+        let handle = try FileHandle(forWritingTo: temporary)
+        try handle.synchronize()
+        try handle.close()
+        if FileManager.default.fileExists(atPath: url.path) {
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
+        } else {
+            try FileManager.default.moveItem(at: temporary, to: url)
+        }
+        shouldRemoveTemporary = false
+        return Int64(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+    }
+
+    private static func writeDatabase(
+        at temporary: URL,
+        from snapshot: ScanSnapshot,
+        progress: (@Sendable (SnapshotSaveProgress) async -> Void)?
+    ) async throws {
         let database = try SQLiteDatabase(
             url: temporary,
             flags: SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX
@@ -578,126 +586,128 @@ public actor DiskSnapshotIndex {
             """
         )
 
-        let insert = try database.prepare(
-            """
-            INSERT INTO entries(
-                row_id, entry_id, path, parent_id, name, flags, logical_size,
-                allocated_size, descendant_count, modified_at, created_at,
-                category
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """
-        )
-        let categoryNumbers = Dictionary(
-            uniqueKeysWithValues: FileCategory.allCases.enumerated().map {
-                ($0.element, Int64($0.offset))
-            }
-        )
-        let clock = ContinuousClock()
-        let startedAt = clock.now
-        var lastProgressAt = startedAt
-        var directoryRowByPath: [String: Int64] = [:]
-        directoryRowByPath.reserveCapacity(max(snapshot.entries.count / 8, 1))
-        for (index, entry) in snapshot.entries.enumerated() where entry.isDirectory {
-            directoryRowByPath[entry.path] = Int64(index + 1)
-        }
-        var categoryValues: [FileCategory: (size: Int64, count: Int)] = [:]
-        categoryValues.reserveCapacity(FileCategory.allCases.count)
-        let periods = FileActivityPeriod.allCases
-        var ageValues = periods.map { AgeBucket(period: $0, size: 0, fileCount: 0) }
-        var cleanup = FileEntryTopK(limit: 2_000)
-        var stale = FileEntryTopK(limit: 100)
-        let staleCutoff = snapshot.finishedAt.addingTimeInterval(-180 * 86_400)
-
-        try database.execute("BEGIN IMMEDIATE")
         do {
-            for (index, entry) in snapshot.entries.enumerated() {
-                if index.isMultiple(of: 4_096) {
-                    try Task.checkCancellation()
+            let insert = try database.prepare(
+                """
+                INSERT INTO entries(
+                    row_id, entry_id, path, parent_id, name, flags, logical_size,
+                    allocated_size, descendant_count, modified_at, created_at,
+                    category
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """
+            )
+            let categoryNumbers = Dictionary(
+                uniqueKeysWithValues: FileCategory.allCases.enumerated().map {
+                    ($0.element, Int64($0.offset))
                 }
-                try insert.reset()
-                try insert.bindInt64(Int64(index + 1), at: 1)
-                try insert.bindUUID(entry.id, at: 2)
-                try insert.bindText(entry.path, at: 3)
-                let parentID = entry.path == snapshot.rootPath
-                    ? 0
-                    : directoryRowByPath[entry.parentPath, default: 0]
-                guard entry.path == snapshot.rootPath || parentID != 0 else {
-                    throw ReliefError.invalidSnapshot
-                }
-                try insert.bindInt64(parentID, at: 4)
-                try insert.bindText(entry.name, at: 5)
-                try insert.bindInt64(Self.flags(for: entry), at: 6)
-                try insert.bindInt64(entry.logicalSize, at: 7)
-                try insert.bindInt64(entry.allocatedSize, at: 8)
-                try insert.bindInt64(Int64(entry.descendantFileCount), at: 9)
-                try insert.bindDate(entry.modifiedAt, at: 10)
-                try insert.bindDate(entry.createdAt, at: 11)
-                try insert.bindInt64(categoryNumbers[entry.category, default: 0], at: 12)
-                try insert.stepDone()
-
-                if !entry.isDirectory {
-                    let current = categoryValues[entry.category, default: (0, 0)]
-                    categoryValues[entry.category] = (
-                        current.size + entry.effectiveSize,
-                        current.count + 1
-                    )
-                    let modifiedAt = entry.modifiedAt ?? snapshot.finishedAt
-                    if let activityIndex = periods.firstIndex(where: {
-                        $0.contains(modifiedAt, now: snapshot.finishedAt)
-                    }) {
-                        ageValues[activityIndex].size += entry.effectiveSize
-                        ageValues[activityIndex].fileCount += 1
-                    }
-                    if entry.effectiveSize >= 1_000_000 {
-                        cleanup.insert(entry)
-                    }
-                    if entry.effectiveSize >= 100_000_000,
-                       (entry.modifiedAt ?? .distantFuture) < staleCutoff {
-                        stale.insert(entry)
-                    }
-                }
-
-                let now = clock.now
-                if now - lastProgressAt >= .milliseconds(100)
-                    || index + 1 == snapshot.entries.count {
-                    lastProgressAt = now
-                    await progress?(
-                        SnapshotSaveProgress(
-                            writtenEntries: index + 1,
-                            totalEntries: snapshot.entries.count,
-                            elapsed: Self.seconds(startedAt.duration(to: now))
-                        )
-                    )
-                }
+            )
+            let clock = ContinuousClock()
+            let startedAt = clock.now
+            var lastProgressAt = startedAt
+            var directoryRowByPath: [String: Int64] = [:]
+            directoryRowByPath.reserveCapacity(max(snapshot.entries.count / 8, 1))
+            for (index, entry) in snapshot.entries.enumerated() where entry.isDirectory {
+                directoryRowByPath[entry.path] = Int64(index + 1)
             }
-            let cleanupEntries = cleanup.sortedEntries()
-            let overview = ScanOverview(
-                categorySummaries: categoryValues.map { category, value in
-                    CategorySummary(
-                        category: category,
-                        size: value.size,
-                        fileCount: value.count
-                    )
+            var categoryValues: [FileCategory: (size: Int64, count: Int)] = [:]
+            categoryValues.reserveCapacity(FileCategory.allCases.count)
+            let periods = FileActivityPeriod.allCases
+            var ageValues = periods.map { AgeBucket(period: $0, size: 0, fileCount: 0) }
+            var cleanup = FileEntryTopK(limit: 2_000)
+            var stale = FileEntryTopK(limit: 100)
+            let staleCutoff = snapshot.finishedAt.addingTimeInterval(-180 * 86_400)
+
+            try database.execute("BEGIN IMMEDIATE")
+            do {
+                for (index, entry) in snapshot.entries.enumerated() {
+                    if index.isMultiple(of: 4_096) {
+                        try Task.checkCancellation()
+                    }
+                    try insert.reset()
+                    try insert.bindInt64(Int64(index + 1), at: 1)
+                    try insert.bindUUID(entry.id, at: 2)
+                    try insert.bindText(entry.path, at: 3)
+                    let parentID = entry.path == snapshot.rootPath
+                        ? 0
+                        : directoryRowByPath[entry.parentPath, default: 0]
+                    guard entry.path == snapshot.rootPath || parentID != 0 else {
+                        throw ReliefError.invalidSnapshot
+                    }
+                    try insert.bindInt64(parentID, at: 4)
+                    try insert.bindText(entry.name, at: 5)
+                    try insert.bindInt64(Self.flags(for: entry), at: 6)
+                    try insert.bindInt64(entry.logicalSize, at: 7)
+                    try insert.bindInt64(entry.allocatedSize, at: 8)
+                    try insert.bindInt64(Int64(entry.descendantFileCount), at: 9)
+                    try insert.bindDate(entry.modifiedAt, at: 10)
+                    try insert.bindDate(entry.createdAt, at: 11)
+                    try insert.bindInt64(categoryNumbers[entry.category, default: 0], at: 12)
+                    try insert.stepDone()
+
+                    if !entry.isDirectory {
+                        let current = categoryValues[entry.category, default: (0, 0)]
+                        categoryValues[entry.category] = (
+                            current.size + entry.effectiveSize,
+                            current.count + 1
+                        )
+                        let modifiedAt = entry.modifiedAt ?? snapshot.finishedAt
+                        if let activityIndex = periods.firstIndex(where: {
+                            $0.contains(modifiedAt, now: snapshot.finishedAt)
+                        }) {
+                            ageValues[activityIndex].size += entry.effectiveSize
+                            ageValues[activityIndex].fileCount += 1
+                        }
+                        if entry.effectiveSize >= 1_000_000 {
+                            cleanup.insert(entry)
+                        }
+                        if entry.effectiveSize >= 100_000_000,
+                           (entry.modifiedAt ?? .distantFuture) < staleCutoff {
+                            stale.insert(entry)
+                        }
+                    }
+
+                    let now = clock.now
+                    if now - lastProgressAt >= .milliseconds(100)
+                        || index + 1 == snapshot.entries.count {
+                        lastProgressAt = now
+                        await progress?(
+                            SnapshotSaveProgress(
+                                writtenEntries: index + 1,
+                                totalEntries: snapshot.entries.count,
+                                elapsed: startedAt.duration(to: now).timeInterval
+                            )
+                        )
+                    }
                 }
-                .sorted { $0.size > $1.size },
-                ageBuckets: ageValues,
-                largestFiles: Array(cleanupEntries.prefix(50)),
-                staleLargeFiles: stale.sortedEntries(),
-                cleanupEntries: cleanupEntries
-            )
-            let encoder = PropertyListEncoder()
-            encoder.outputFormat = .binary
-            let header = try encoder.encode(Header(snapshot: snapshot, overview: overview))
-            let metadata = try database.prepare(
-                "INSERT INTO metadata(singleton, schema_version, payload) VALUES(1, ?, ?)"
-            )
-            try metadata.bindInt64(Int64(Self.schemaVersion), at: 1)
-            try metadata.bindData(header, at: 2)
-            try metadata.stepDone()
-            try database.execute("COMMIT")
-        } catch {
-            try? database.execute("ROLLBACK")
-            throw error
+                let cleanupEntries = cleanup.sortedEntries()
+                let overview = ScanOverview(
+                    categorySummaries: categoryValues.map { category, value in
+                        CategorySummary(
+                            category: category,
+                            size: value.size,
+                            fileCount: value.count
+                        )
+                    }
+                    .sorted { $0.size > $1.size },
+                    ageBuckets: ageValues,
+                    largestFiles: Array(cleanupEntries.prefix(50)),
+                    staleLargeFiles: stale.sortedEntries(),
+                    cleanupEntries: cleanupEntries
+                )
+                let encoder = PropertyListEncoder()
+                encoder.outputFormat = .binary
+                let header = try encoder.encode(Header(snapshot: snapshot, overview: overview))
+                let metadata = try database.prepare(
+                    "INSERT INTO metadata(singleton, schema_version, payload) VALUES(1, ?, ?)"
+                )
+                try metadata.bindInt64(Int64(Self.schemaVersion), at: 1)
+                try metadata.bindData(header, at: 2)
+                try metadata.stepDone()
+                try database.execute("COMMIT")
+            } catch {
+                try? database.execute("ROLLBACK")
+                throw error
+            }
         }
 
         try Task.checkCancellation()
@@ -711,17 +721,6 @@ public actor DiskSnapshotIndex {
             """
         )
         try database.close()
-
-        let handle = try FileHandle(forWritingTo: temporary)
-        try handle.synchronize()
-        try handle.close()
-        if FileManager.default.fileExists(atPath: url.path) {
-            _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
-        } else {
-            try FileManager.default.moveItem(at: temporary, to: url)
-        }
-        shouldRemoveTemporary = false
-        return Int64(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
     }
 
     private static func flags(for entry: FileEntry) -> Int64 {
@@ -730,12 +729,6 @@ public actor DiskSnapshotIndex {
         if entry.isPackage { value |= 1 << 1 }
         if entry.isHidden { value |= 1 << 2 }
         return value
-    }
-
-    private static func seconds(_ duration: Duration) -> TimeInterval {
-        let components = duration.components
-        return Double(components.seconds)
-            + Double(components.attoseconds) / 1_000_000_000_000_000_000
     }
 
     private final class SQLiteDatabase {

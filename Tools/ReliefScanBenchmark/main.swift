@@ -32,10 +32,7 @@ enum ReliefScanBenchmark {
         let snapshot = try await FileScanner(
             concurrentDirectoryLimit: workers
         ).scan(root: root)
-        let elapsed = started.duration(to: clock.now)
-        let components = elapsed.components
-        let seconds = Double(components.seconds)
-            + Double(components.attoseconds) / 1_000_000_000_000_000_000
+        let seconds = started.duration(to: clock.now).timeInterval
         let rate = seconds > 0 ? Double(snapshot.entries.count) / seconds : 0
         let workerDescription = workers.map(String.init) ?? "automatic"
 
@@ -57,22 +54,16 @@ enum ReliefScanBenchmark {
 
         let started = clock.now
         let metadata = try await index.metadata()
-        let metadataSeconds = seconds(started.duration(to: clock.now))
+        let metadataSeconds = started.duration(to: clock.now).timeInterval
 
         let navigationStarted = clock.now
         let rootEntries = try await index.children(of: metadata.rootPath)
-        let navigationSeconds = seconds(navigationStarted.duration(to: clock.now))
+        let navigationSeconds = navigationStarted.duration(to: clock.now).timeInterval
 
         print("path: \(url.path)")
         print("entries: \(metadata.entryCount)")
         print("root_entries: \(rootEntries.count)")
         print(String(format: "metadata_seconds: %.3f", metadataSeconds))
         print(String(format: "root_navigation_seconds: %.3f", navigationSeconds))
-    }
-
-    private static func seconds(_ duration: Duration) -> Double {
-        let components = duration.components
-        return Double(components.seconds)
-            + Double(components.attoseconds) / 1_000_000_000_000_000_000
     }
 }
