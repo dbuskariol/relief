@@ -14,8 +14,10 @@ This guide applies to the complete Relief repository. Direct user instructions t
 
 ## Native Mac quality
 
+- Target macOS 26 only; do not add availability branches or compatibility UI for older macOS versions.
 - Use standard windows, sidebars, tables, inspectors, menus, file panels, Settings, sheets, alerts, keyboard commands, Finder reveal, Trash, Service Management, and accessibility semantics.
-- Keyboard, VoiceOver, increased contrast, reduced motion, window resizing, dark/light appearance, and focus behavior are first-class.
+- Keyboard, VoiceOver, increased contrast, reduced motion, window resizing, dark/light appearance, and focus behavior are first-class. Icon-only controls need stable accessibility labels and help text; decorative icons should be hidden from accessibility.
+- Establish one visual primary action and one authoritative presentation of status, progress, validation, errors, and confirmation per context.
 - Reuse `PageScaffold`, `ReliefCard`, `StatPanel`, `StateBadge`, `SizeBar`, and product theme components. Introduce a new abstraction only when it removes real duplication.
 - Avoid custom chrome when a current system control carries the correct Mac behavior.
 
@@ -23,6 +25,7 @@ This guide applies to the complete Relief repository. Direct user instructions t
 
 - Keep metadata enumeration, aggregation, hashing, snapshot encoding, cleanup I/O, and bookmark resolution off the main actor.
 - Bound every queue, cache, result set, and repeating schedule. Publish scan progress no faster than 10 Hz.
+- Cancel stale asynchronous work when selection, scope, filter, or scan state changes, and prefer direct async awaiting or event-driven observation over polling loops.
 - Do not hash, preview, or load file contents during ordinary scanning.
 - Stream file contents and check cancellation between chunks.
 - Count hard-link allocated storage once. Document the limits of public APFS clone accounting.

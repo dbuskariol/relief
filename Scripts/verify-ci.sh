@@ -25,8 +25,10 @@ FINAL_MANIFEST_LINE="$(/usr/bin/grep -nFx '"$ROOT_DIR/Scripts/create-release-man
 "$ROOT_DIR/Scripts/build-app.sh"
 
 INFO="$ROOT_DIR/dist/Relief.app/Contents/Info.plist"
+EXPECTED_VERSION="$(/usr/bin/awk '/MARKETING_VERSION:/ { print $2; exit }' "$ROOT_DIR/project.yml")"
+[[ -n "$EXPECTED_VERSION" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO")" == "com.relief.mac" ]]
-[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO")" == "0.1.0" ]]
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO")" == "$EXPECTED_VERSION" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$INFO")" == "26.0" ]]
 [[ -x "$ROOT_DIR/dist/Relief.app/Contents/MacOS/Relief" ]]
 [[ -x "$ROOT_DIR/dist/Relief.app/Contents/Resources/ReliefAgent" ]]
