@@ -587,10 +587,7 @@ public struct FileScanner: Sendable {
     }
 
     static func isWithinRoot(_ path: String, rootPath: String) -> Bool {
-        if rootPath == "/" {
-            return path.hasPrefix("/")
-        }
-        return path == rootPath || path.hasPrefix(rootPath + "/")
+        FilePath.isStandardizedDescendant(path, of: rootPath)
     }
 
     private static func estimatedFraction(

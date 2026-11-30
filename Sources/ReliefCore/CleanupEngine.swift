@@ -44,10 +44,9 @@ public struct RuleMatcher: Sendable {
                 return false
             }
         }
-        let standardizedPath = URL(fileURLWithPath: entry.path).standardizedFileURL.path
+        let standardizedPath = FilePath.standardized(entry.path)
         if filter.excludedPathPrefixes.contains(where: {
-            let prefix = URL(fileURLWithPath: $0).standardizedFileURL.path
-            return standardizedPath == prefix || standardizedPath.hasPrefix(prefix + "/")
+            FilePath.isStandardizedDescendant(standardizedPath, of: FilePath.standardized($0))
         }) {
             return false
         }
@@ -174,6 +173,14 @@ public struct CleanupEngine: Sendable {
         return Array(result.sorted { $0.effectiveSize > $1.effectiveSize }.prefix(rule.limits.maximumItems))
     }
 
+    public func executeAsync(
+        rule: CleanupRule,
+        candidates: [FileEntry],
+        now: Date = .now
+    ) async -> CleanupRun {
+        execute(rule: rule, candidates: candidates, now: now)
+    }
+
     public func execute(
         rule: CleanupRule,
         candidates: [FileEntry],
@@ -233,10 +240,10 @@ public struct CleanupEngine: Sendable {
     }
 
     public func validate(entry: FileEntry, roots: [FileLocation]) throws {
-        let path = URL(fileURLWithPath: entry.path).standardizedFileURL.path
+        let path = FilePath.standardized(entry.path)
         guard path != "/",
-              roots.contains(where: { entry.isDescendant(of: $0.path) }),
-              !Self.protectedPrefixes.contains(where: { path == $0 || path.hasPrefix($0 + "/") })
+              roots.contains(where: { FilePath.isStandardizedDescendant(path, of: FilePath.standardized($0.path)) }),
+              !Self.protectedPrefixes.contains(where: { FilePath.isStandardizedDescendant(path, of: $0) })
         else {
             throw ReliefError.unsafeCleanupPath(entry.path)
         }
@@ -340,12 +347,5 @@ public struct SystemPowerState: Equatable, Sendable {
             isOnBattery: onBattery,
             isLowPowerModeEnabled: ProcessInfo.processInfo.isLowPowerModeEnabled
         )
-    }
-}
-
-private extension String {
-    var nilIfBlank: String? {
-        let value = trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty ? nil : value
     }
 }

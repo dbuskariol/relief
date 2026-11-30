@@ -140,17 +140,47 @@ public struct FileEntry: Codable, Hashable, Identifiable, Sendable {
     }
 
     public func isDescendant(of root: String) -> Bool {
-        let standardizedRoot = URL(fileURLWithPath: root).standardizedFileURL.path
-        let standardizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
-        return standardizedPath == standardizedRoot
-            || standardizedPath.hasPrefix(standardizedRoot.hasSuffix("/") ? standardizedRoot : standardizedRoot + "/")
+        FilePath.isDescendant(path, of: root)
+    }
+}
+
+public enum FilePath {
+    public static func standardized(_ path: String) -> String {
+        URL(fileURLWithPath: path).standardizedFileURL.path
     }
 
-    func isDescendantOfStandardizedPath(_ root: String) -> Bool {
+    public static func isStandardizedDescendant(_ path: String, of root: String) -> Bool {
         if root == "/" {
             return path.hasPrefix("/")
         }
         return path == root || path.hasPrefix(root + "/")
+    }
+
+    public static func isDescendant(_ path: String, of root: String) -> Bool {
+        isStandardizedDescendant(standardized(path), of: standardized(root))
+    }
+
+    public static func displayName(for rootPath: String, volumeName: String?) -> String {
+        if rootPath == "/" {
+            return volumeName ?? "Startup Volume"
+        }
+        let name = URL(fileURLWithPath: rootPath).lastPathComponent
+        return name.isEmpty ? (volumeName ?? rootPath) : name
+    }
+}
+
+public extension Duration {
+    var timeInterval: TimeInterval {
+        let components = self.components
+        return Double(components.seconds)
+            + Double(components.attoseconds) / 1_000_000_000_000_000_000
+    }
+}
+
+public extension String {
+    var nilIfBlank: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
 
@@ -291,11 +321,7 @@ public struct ScanSnapshot: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var displayName: String {
-        if rootPath == "/" {
-            return volumeName ?? "Startup Volume"
-        }
-        let name = URL(fileURLWithPath: rootPath).lastPathComponent
-        return name.isEmpty ? (volumeName ?? rootPath) : name
+        FilePath.displayName(for: rootPath, volumeName: volumeName)
     }
 
     public var totalSize: Int64 {
@@ -321,42 +347,6 @@ public struct ScanSnapshot: Codable, Hashable, Identifiable, Sendable {
             fileCount: fileCount,
             issueCount: issues.count,
             storageBytes: storageBytes
-        )
-    }
-
-    public static func demo(now: Date = .now) -> ScanSnapshot {
-        let root = "/Users/demo"
-        let files: [FileEntry] = [
-            FileEntry(path: "\(root)/Movies", isDirectory: true, logicalSize: 76_000_000_000, allocatedSize: 76_000_000_000, descendantFileCount: 3, category: .folder),
-            FileEntry(path: "\(root)/Movies/Archive.mov", logicalSize: 42_000_000_000, modifiedAt: now.addingTimeInterval(-86_400 * 400), category: .movie),
-            FileEntry(path: "\(root)/Movies/Launch.mp4", logicalSize: 25_000_000_000, modifiedAt: now.addingTimeInterval(-86_400 * 12), category: .movie),
-            FileEntry(path: "\(root)/Movies/Capture.mov", logicalSize: 9_000_000_000, modifiedAt: now.addingTimeInterval(-86_400 * 3), category: .movie),
-            FileEntry(path: "\(root)/Developer", isDirectory: true, logicalSize: 51_000_000_000, allocatedSize: 51_000_000_000, descendantFileCount: 8_420, category: .folder),
-            FileEntry(path: "\(root)/Developer/DerivedData", isDirectory: true, logicalSize: 31_000_000_000, allocatedSize: 31_000_000_000, descendantFileCount: 5_280, modifiedAt: now.addingTimeInterval(-86_400 * 5), category: .folder),
-            FileEntry(path: "\(root)/Developer/node_modules", isDirectory: true, logicalSize: 20_000_000_000, allocatedSize: 20_000_000_000, descendantFileCount: 3_140, modifiedAt: now.addingTimeInterval(-86_400 * 40), category: .folder),
-            FileEntry(path: "\(root)/Photos", isDirectory: true, logicalSize: 33_000_000_000, allocatedSize: 33_000_000_000, descendantFileCount: 1_240, category: .folder),
-            FileEntry(path: "\(root)/Documents", isDirectory: true, logicalSize: 8_000_000_000, allocatedSize: 8_000_000_000, descendantFileCount: 620, category: .folder),
-            FileEntry(path: "\(root)/Downloads", isDirectory: true, logicalSize: 17_000_000_000, allocatedSize: 17_000_000_000, descendantFileCount: 206, category: .folder),
-            FileEntry(path: "\(root)/Downloads/Xcode.xip", logicalSize: 12_000_000_000, modifiedAt: now.addingTimeInterval(-86_400 * 90), category: .archive),
-            FileEntry(path: "\(root)/Downloads/Install.dmg", logicalSize: 5_000_000_000, modifiedAt: now.addingTimeInterval(-86_400 * 65), category: .archive)
-        ]
-        let total = files.filter { $0.parentPath == root }.reduce(0) { $0 + $1.effectiveSize }
-        let rootEntry = FileEntry(
-            path: root,
-            name: "Macintosh HD",
-            isDirectory: true,
-            logicalSize: total,
-            allocatedSize: total,
-            descendantFileCount: 10_489,
-            category: .folder
-        )
-        return ScanSnapshot(
-            rootPath: root,
-            volumeName: "Macintosh HD",
-            startedAt: now.addingTimeInterval(-4.8),
-            finishedAt: now,
-            options: ScanOptions(),
-            entries: [rootEntry] + files
         )
     }
 }
@@ -395,11 +385,7 @@ public struct ScanMetadata: Identifiable, Hashable, Sendable {
     }
 
     public var displayName: String {
-        if rootPath == "/" {
-            return volumeName ?? "Startup Volume"
-        }
-        let name = URL(fileURLWithPath: rootPath).lastPathComponent
-        return name.isEmpty ? (volumeName ?? rootPath) : name
+        FilePath.displayName(for: rootPath, volumeName: volumeName)
     }
 
     public var totalSize: Int64 { summary.totalSize }
@@ -441,11 +427,7 @@ public struct ScanSummary: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var displayName: String {
-        if rootPath == "/" {
-            return volumeName ?? "Startup Volume"
-        }
-        let name = URL(fileURLWithPath: rootPath).lastPathComponent
-        return name.isEmpty ? (volumeName ?? rootPath) : name
+        FilePath.displayName(for: rootPath, volumeName: volumeName)
     }
 }
 
@@ -534,14 +516,6 @@ public struct ScanOverview: Codable, Hashable, Sendable {
         self.staleLargeFiles = staleLargeFiles
         self.cleanupEntries = cleanupEntries
     }
-
-    public static let empty = ScanOverview(
-        categorySummaries: [],
-        ageBuckets: [],
-        largestFiles: [],
-        staleLargeFiles: [],
-        cleanupEntries: []
-    )
 }
 
 public struct DuplicateGroup: Codable, Hashable, Identifiable, Sendable {

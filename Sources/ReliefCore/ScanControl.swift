@@ -48,9 +48,7 @@ public actor ScanControl {
             paused += now - pausedAt
         }
         let duration = max(now - start - paused, .zero)
-        let components = duration.components
-        return Double(components.seconds)
-            + Double(components.attoseconds) / 1_000_000_000_000_000_000
+        return duration.timeInterval
     }
 
     public func checkpoint() async throws {

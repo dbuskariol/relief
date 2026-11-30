@@ -16,7 +16,7 @@ public struct FullDiskAccessStatus: Equatable, Sendable {
     }
 }
 
-/// Uses the same protected-directory readiness probe as Delta.
+/// Probes standard TCC-protected user directories to infer Full Disk Access.
 ///
 /// macOS does not publish a direct Full Disk Access entitlement-status API.
 /// A protected-directory readability probe is therefore the most reliable
