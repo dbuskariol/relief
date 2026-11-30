@@ -170,6 +170,7 @@ private struct InsightFileRow: View {
                 Image(systemName: "folder")
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Reveal \(entry.name) in Finder")
             .help("Reveal in Finder")
         }
         .padding(.vertical, 8)
@@ -201,11 +202,12 @@ private struct DuplicateGroupCard: View {
                             .textSelection(.enabled)
                         Spacer()
                         Button {
-                            model.reveal(FileEntry(path: path, logicalSize: group.size))
+                            model.reveal(path: path)
                         } label: {
                             Image(systemName: "folder")
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Reveal \(URL(fileURLWithPath: path).lastPathComponent) in Finder")
                         .help("Reveal in Finder")
                     }
                 }

@@ -206,7 +206,7 @@ struct ExploreView: View {
                     title: period.title,
                     subtitle: "Modified within \(focusDisplayName)",
                     symbol: "clock.arrow.circlepath",
-                    tint: activityColor(period),
+                    tint: ReliefTheme.color(for: period),
                     entries: model.visibleEntries,
                     clear: { model.activityFilter = nil }
                 )
@@ -225,11 +225,6 @@ struct ExploreView: View {
             return metadata.displayName
         }
         return URL(fileURLWithPath: model.focus).lastPathComponent
-    }
-
-    private func activityColor(_ period: FileActivityPeriod) -> Color {
-        let colors: [Color] = [.mint, .cyan, .blue, .orange, .red]
-        return colors[FileActivityPeriod.allCases.firstIndex(of: period) ?? 0]
     }
 }
 
@@ -435,46 +430,17 @@ private struct TypeBreakdownView: View {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     let total = summaries.reduce(0) { $0 + $1.size }
                     ForEach(summaries) { summary in
-                        Button {
+                        BreakdownRowCard(
+                            symbol: summary.category.symbol,
+                            tint: ReliefTheme.color(for: summary.category),
+                            title: summary.category.displayName,
+                            size: summary.size,
+                            total: total,
+                            fileCount: summary.fileCount,
+                            tooltip: "Show \(summary.fileCount.formatted()) \(summary.category.displayName.lowercased()) in this folder and its descendants."
+                        ) {
                             model.categoryFilter = summary.category
-                        } label: {
-                            ReliefCard {
-                                HStack(spacing: 13) {
-                                    Image(systemName: summary.category.symbol)
-                                        .foregroundStyle(ReliefTheme.color(for: summary.category))
-                                        .frame(width: 34, height: 34)
-                                        .background(
-                                            ReliefTheme.color(for: summary.category).opacity(0.14),
-                                            in: RoundedRectangle(cornerRadius: 8)
-                                        )
-                                    VStack(alignment: .leading, spacing: 7) {
-                                        HStack {
-                                            Text(summary.category.displayName)
-                                                .font(.headline)
-                                            Spacer()
-                                            Text(ByteCountFormatter.relief.string(fromByteCount: summary.size))
-                                                .font(.headline)
-                                                .monospacedDigit()
-                                            Text("· \(summary.fileCount.formatted())")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                            Image(systemName: "chevron.forward")
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(.tertiary)
-                                        }
-                                        SizeBar(
-                                            value: summary.size,
-                                            total: total,
-                                            color: ReliefTheme.color(for: summary.category)
-                                        )
-                                    }
-                                }
-                            }
                         }
-                        .buttonStyle(.plain)
-                        .reliefTooltip(
-                            "Show \(summary.fileCount.formatted()) \(summary.category.displayName.lowercased()) in this folder and its descendants."
-                        )
                     }
                 }
                 .padding(18)
@@ -496,54 +462,70 @@ private struct ActivityBreakdownView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     let total = buckets.reduce(0) { $0 + $1.size }
-                    ForEach(Array(buckets.enumerated()), id: \.element.id) { index, bucket in
-                        Button {
+                    ForEach(buckets) { bucket in
+                        BreakdownRowCard(
+                            symbol: "clock.fill",
+                            tint: ReliefTheme.color(for: bucket.period),
+                            title: bucket.title,
+                            size: bucket.size,
+                            total: total,
+                            fileCount: bucket.fileCount,
+                            tooltip: "Show \(bucket.fileCount.formatted()) files modified in \(bucket.title.lowercased())."
+                        ) {
                             model.activityFilter = bucket.period
-                        } label: {
-                            ReliefCard {
-                                HStack(spacing: 14) {
-                                    Image(systemName: "clock.fill")
-                                        .foregroundStyle(activityColor(index))
-                                        .frame(width: 34, height: 34)
-                                        .background(
-                                            activityColor(index).opacity(0.14),
-                                            in: RoundedRectangle(cornerRadius: 8)
-                                        )
-                                    VStack(alignment: .leading, spacing: 7) {
-                                        HStack {
-                                            Text(bucket.title)
-                                                .font(.headline)
-                                            Spacer()
-                                            Text(ByteCountFormatter.relief.string(fromByteCount: bucket.size))
-                                                .font(.headline)
-                                                .monospacedDigit()
-                                            Text("· \(bucket.fileCount.formatted())")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                            Image(systemName: "chevron.forward")
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(.tertiary)
-                                        }
-                                        SizeBar(value: bucket.size, total: total, color: activityColor(index))
-                                    }
-                                }
-                            }
                         }
-                        .buttonStyle(.plain)
                         .disabled(bucket.fileCount == 0)
                         .opacity(bucket.fileCount == 0 ? 0.55 : 1)
-                        .reliefTooltip(
-                            "Show \(bucket.fileCount.formatted()) files modified in \(bucket.title.lowercased())."
-                        )
                     }
                 }
                 .padding(18)
             }
         }
     }
+}
 
-    private func activityColor(_ index: Int) -> Color {
-        [.mint, .cyan, .blue, .orange, .red][min(index, 4)]
+private struct BreakdownRowCard: View {
+    var symbol: String
+    var tint: Color
+    var title: String
+    var size: Int64
+    var total: Int64
+    var fileCount: Int
+    var tooltip: String
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ReliefCard {
+                HStack(spacing: 13) {
+                    Image(systemName: symbol)
+                        .foregroundStyle(tint)
+                        .frame(width: 34, height: 34)
+                        .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            Text(title)
+                                .font(.headline)
+                            Spacer()
+                            Text(ByteCountFormatter.relief.string(fromByteCount: size))
+                                .font(.headline)
+                                .monospacedDigit()
+                            Text("· \(fileCount.formatted())")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.forward")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                        SizeBar(value: size, total: total, color: tint)
+                    }
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .reliefTooltip(tooltip)
     }
 }
 

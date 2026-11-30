@@ -159,6 +159,7 @@ private struct AutomationRuleCard: View {
                     }
                     .menuStyle(.borderlessButton)
                     .frame(width: 26)
+                    .accessibilityLabel("Rule actions for \(rule.name)")
                 }
                 .controlSize(.small)
             }
@@ -381,11 +382,13 @@ private struct RuleEditorSheet: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
                 Button(existingRule == nil ? "Create" : "Save") {
                     save()
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || roots.isEmpty)
             }
         }
@@ -541,12 +544,5 @@ private struct RuleEditorSheet: View {
         case let .monthly(day, hour, minute): (.monthly, hour, minute, 1, day, 60)
         case let .interval(minutes): (.interval, 10, 0, 1, 1, minutes)
         }
-    }
-}
-
-private extension String {
-    var nilIfBlank: String? {
-        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }

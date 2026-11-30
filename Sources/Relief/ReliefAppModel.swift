@@ -157,7 +157,7 @@ final class ReliefAppModel {
     var exploreViewMode: ExploreViewMode = .treemap
     var selectedSettingsCategory: ReliefSettingsCategory = .general
     var summaries: [ScanSummary] = []
-    var selectedDiskMetadata: ScanMetadata?
+    var currentScanMetadata: ScanMetadata?
     var scanProgress: ScanProgress?
     var scanLifecycle: ScanLifecycleState = .idle
     var fullDiskAccessStatus = FullDiskAccessProbe().check()
@@ -205,13 +205,13 @@ final class ReliefAppModel {
     var scopeCategorySummaries: [CategorySummary] = []
     var scopeActivityBuckets: [AgeBucket] = []
     var isAnalyzingScope = false
-    var diskVisibleEntries: [FileEntry] = []
-    var diskFocusEntry: FileEntry?
-    var diskCategorySummaries: [CategorySummary] = []
-    var diskAgeBuckets: [AgeBucket] = []
-    var diskLargestFiles: [FileEntry] = []
-    var diskStaleLargeFiles: [FileEntry] = []
-    var diskCleanupEntries: [FileEntry] = []
+    var visibleDirectoryEntries: [FileEntry] = []
+    var focusEntry: FileEntry?
+    var categorySummaries: [CategorySummary] = []
+    var ageBuckets: [AgeBucket] = []
+    var largestFiles: [FileEntry] = []
+    var staleLargeFiles: [FileEntry] = []
+    var cleanupEntries: [FileEntry] = []
     var selectedEntryID: UUID?
     var isInspectorPresented = false
     var cleanupSelection: Set<UUID> = []
@@ -237,11 +237,12 @@ final class ReliefAppModel {
     @ObservationIgnored private var duplicateTask: Task<Void, Never>?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
+    @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var scopeAnalysisTask: Task<Void, Never>?
     @ObservationIgnored private var navigationTask: Task<Void, Never>?
     @ObservationIgnored private var selectedDiskIndex: DiskSnapshotIndex?
-    @ObservationIgnored private var diskCleanupEntriesByID: [UUID: FileEntry] = [:]
+    @ObservationIgnored private var cleanupEntriesByID: [UUID: FileEntry] = [:]
     @ObservationIgnored private var additionalCleanupEntriesByID: [UUID: FileEntry] = [:]
 
     init() {
@@ -258,6 +259,7 @@ final class ReliefAppModel {
         duplicateTask?.cancel()
         loadTask?.cancel()
         previewTask?.cancel()
+        cleanupTask?.cancel()
         searchTask?.cancel()
         scopeAnalysisTask?.cancel()
         navigationTask?.cancel()
@@ -265,10 +267,6 @@ final class ReliefAppModel {
 
     var focus: String {
         focusPath ?? currentScanMetadata?.rootPath ?? ""
-    }
-
-    var currentScanMetadata: ScanMetadata? {
-        selectedDiskMetadata
     }
 
     var hasSelectedScan: Bool {
@@ -296,57 +294,33 @@ final class ReliefAppModel {
         currentScanMetadata?.issues.lazy.filter(\.isPermissionDenied).count ?? 0
     }
 
-    var visibleEntries: [FileEntry] {
-        guard hasSelectedScan else { return [] }
-        if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var hasActiveFilters: Bool {
+        searchText.nilIfBlank != nil
             || categoryFilter != nil
             || activityFilter != nil
-            || minimumSizeFilter > 0 {
-            return searchResults
-        }
-        return diskVisibleEntries
+            || minimumSizeFilter > 0
+    }
+
+    var visibleEntries: [FileEntry] {
+        guard hasSelectedScan else { return [] }
+        return hasActiveFilters ? searchResults : visibleDirectoryEntries
     }
 
     var selectedEntry: FileEntry? {
-        guard
-            let selectedEntryID
-        else {
-            return nil
-        }
+        guard let selectedEntryID else { return nil }
         return visibleEntries.first { $0.id == selectedEntryID }
             ?? searchResults.first { $0.id == selectedEntryID }
-            ?? diskCleanupEntriesByID[selectedEntryID]
+            ?? cleanupEntriesByID[selectedEntryID]
             ?? additionalCleanupEntriesByID[selectedEntryID]
     }
 
     var informationEntry: FileEntry? {
-        selectedEntry ?? diskFocusEntry
-    }
-
-    var categorySummaries: [CategorySummary] {
-        diskCategorySummaries
-    }
-
-    var ageBuckets: [AgeBucket] {
-        diskAgeBuckets
-    }
-
-    var largestFiles: [FileEntry] {
-        diskLargestFiles
-    }
-
-    var staleLargeFiles: [FileEntry] {
-        diskStaleLargeFiles
-    }
-
-    var cleanupEntries: [FileEntry] {
-        diskCleanupEntries
+        selectedEntry ?? focusEntry
     }
 
     var selectedCleanupEntries: [FileEntry] {
-        return cleanupSelection.compactMap { id in
-            diskCleanupEntriesByID[id]
-                ?? additionalCleanupEntriesByID[id]
+        cleanupSelection.compactMap { id in
+            cleanupEntriesByID[id] ?? additionalCleanupEntriesByID[id]
         }
     }
 
@@ -365,14 +339,12 @@ final class ReliefAppModel {
     }
 
     func chooseAndScan() {
-        let panel = NSOpenPanel()
-        panel.title = "Choose a folder or volume to scan"
-        panel.prompt = "Scan"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = chooseDirectory(
+            title: "Choose a folder or volume to scan",
+            prompt: "Scan"
+        ) else {
+            return
+        }
         let location = FileLocation(
             path: url.standardizedFileURL.path,
             bookmark: try? SecurityScopedBookmark.create(for: url)
@@ -566,6 +538,8 @@ final class ReliefAppModel {
                 self.apply(disk: index, presentation: presentation)
                 self.isLoadingSnapshot = false
                 self.selectedSection = section
+            } catch is CancellationError {
+                return
             } catch {
                 self.isLoadingSnapshot = false
                 self.errorMessage = error.localizedDescription
@@ -578,7 +552,7 @@ final class ReliefAppModel {
             do {
                 try await snapshotStore.delete(id: id)
                 if currentScanMetadata?.id == id {
-                    selectedDiskMetadata = nil
+                    currentScanMetadata = nil
                     selectedDiskIndex = nil
                     focusPath = nil
                     resetDiskPresentation()
@@ -595,7 +569,7 @@ final class ReliefAppModel {
     func navigate(to entry: FileEntry) {
         if entry.isDirectory {
             navigate(toPath: entry.path)
-            diskFocusEntry = entry
+            focusEntry = entry
         } else {
             selectedEntryID = entry.id
         }
@@ -603,17 +577,15 @@ final class ReliefAppModel {
 
     func navigate(toPath path: String) {
         guard let metadata = currentScanMetadata else { return }
-        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
-        guard standardized == metadata.rootPath
-                || standardized.hasPrefix(metadata.rootPath == "/" ? "/" : metadata.rootPath + "/")
-        else {
+        let standardized = FilePath.standardized(path)
+        guard FilePath.isStandardizedDescendant(standardized, of: metadata.rootPath) else {
             return
         }
         searchText = ""
         categoryFilter = nil
         activityFilter = nil
         minimumSizeFilter = 0
-        diskFocusEntry = nil
+        focusEntry = nil
         focusPath = standardized
         selectedEntryID = nil
     }
@@ -627,7 +599,7 @@ final class ReliefAppModel {
         guard let metadata = currentScanMetadata, focus != metadata.rootPath else { return }
         let parent = URL(fileURLWithPath: focus).deletingLastPathComponent().path
         navigate(
-            toPath: parent.hasPrefix(metadata.rootPath)
+            toPath: FilePath.isStandardizedDescendant(parent, of: metadata.rootPath)
                 ? parent
                 : metadata.rootPath
         )
@@ -643,7 +615,11 @@ final class ReliefAppModel {
     }
 
     func reveal(_ entry: FileEntry) {
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: entry.path)])
+        reveal(path: entry.path)
+    }
+
+    func reveal(path: String) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
     func open(_ entry: FileEntry) {
@@ -675,6 +651,8 @@ final class ReliefAppModel {
                 self.duplicateProgress = result.isEmpty
                     ? "No byte-identical duplicates found"
                     : "\(result.count.formatted()) duplicate groups"
+            } catch is CancellationError {
+                return
             } catch {
                 self.isFindingDuplicates = false
                 self.errorMessage = error.localizedDescription
@@ -700,7 +678,7 @@ final class ReliefAppModel {
     }
 
     func addToCleanup(_ entry: FileEntry) {
-        if diskCleanupEntriesByID[entry.id] == nil {
+        if cleanupEntriesByID[entry.id] == nil {
             additionalCleanupEntriesByID[entry.id] = entry
         }
         cleanupSelection.insert(entry.id)
@@ -709,32 +687,34 @@ final class ReliefAppModel {
     func confirmPendingCleanup() {
         guard let pendingCleanup else { return }
         self.pendingCleanup = nil
+        cleanupTask?.cancel()
         let engine = CleanupEngine()
-        Task {
-            let run = await Task.detached(priority: .userInitiated) {
-                engine.execute(rule: pendingCleanup.rule, candidates: pendingCleanup.candidates)
-            }.value
+        cleanupTask = Task { [weak self] in
+            let run = await engine.executeAsync(
+                rule: pendingCleanup.rule,
+                candidates: pendingCleanup.candidates
+            )
+            guard let self, !Task.isCancelled else { return }
             do {
-                try await ruleStore.appendHistory(run)
-                cleanupHistory = try await ruleStore.loadHistory()
-                cleanupSelection.removeAll()
-                notice = run.status == .completed
+                try await self.ruleStore.appendHistory(run)
+                self.cleanupHistory = try await self.ruleStore.loadHistory()
+                self.cleanupSelection.removeAll()
+                self.notice = run.status == .completed
                     ? "Moved \(run.processedItems.formatted()) items to Trash and reclaimed \(ByteCountFormatter.relief.string(fromByteCount: run.reclaimedBytes))."
                     : run.messages.first ?? "Cleanup completed with warnings."
             } catch {
-                errorMessage = error.localizedDescription
+                self.errorMessage = error.localizedDescription
             }
         }
     }
 
     func chooseRuleRoot() -> FileLocation? {
-        let panel = NSOpenPanel()
-        panel.title = "Choose a cleanup root"
-        panel.prompt = "Choose"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        guard let url = chooseDirectory(
+            title: "Choose a cleanup root",
+            prompt: "Choose"
+        ) else {
+            return nil
+        }
         return FileLocation(path: url.path, bookmark: try? SecurityScopedBookmark.create(for: url))
     }
 
@@ -761,50 +741,74 @@ final class ReliefAppModel {
 
     func preview(rule: CleanupRule) {
         previewTask?.cancel()
-        isPreviewingAutomation = true
-        automationPreview = []
         previewTask = Task { [weak self] in
             guard let self else { return }
-            let candidates: [FileEntry]
-            if let index = self.selectedDiskIndex,
-               let metadata = self.selectedDiskMetadata,
-               rule.roots.allSatisfy({
-                   metadata.rootPath == $0.path
-                       || metadata.rootPath.hasPrefix($0.path == "/" ? "/" : $0.path + "/")
-                       || $0.path.hasPrefix(metadata.rootPath == "/" ? "/" : metadata.rootPath + "/")
-               }) {
-                do {
-                    candidates = try await index.cleanupCandidates(for: rule)
-                } catch {
-                    self.isPreviewingAutomation = false
-                    self.errorMessage = error.localizedDescription
-                    return
-                }
-            } else {
-                candidates = await CleanupEngine().scanCandidates(for: rule)
-            }
-            guard !Task.isCancelled else { return }
-            self.automationPreview = candidates
-            self.isPreviewingAutomation = false
+            _ = await self.evaluatePreview(for: rule)
         }
     }
 
     func stageRuleRun(_ rule: CleanupRule) {
-        preview(rule: rule)
-        Task { [weak self] in
-            while self?.isPreviewingAutomation == true, !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-            guard let self else { return }
+        previewTask?.cancel()
+        previewTask = Task { [weak self] in
+            guard let self, let candidates = await self.evaluatePreview(for: rule) else { return }
             if rule.action == .moveToTrash {
-                self.pendingCleanup = PendingCleanup(rule: rule, candidates: self.automationPreview)
+                self.pendingCleanup = PendingCleanup(rule: rule, candidates: candidates)
             } else {
-                let run = CleanupEngine().execute(rule: rule, candidates: self.automationPreview)
-                try? await self.ruleStore.appendHistory(run)
-                self.cleanupHistory = (try? await self.ruleStore.loadHistory()) ?? self.cleanupHistory
-                self.notice = "Preview matched \(self.automationPreview.count.formatted()) items."
+                let run = await CleanupEngine().executeAsync(rule: rule, candidates: candidates)
+                guard !Task.isCancelled else { return }
+                do {
+                    try await self.ruleStore.appendHistory(run)
+                    self.cleanupHistory = try await self.ruleStore.loadHistory()
+                    self.notice = "Preview matched \(candidates.count.formatted()) items."
+                } catch {
+                    self.errorMessage = error.localizedDescription
+                }
             }
         }
+    }
+
+    private func evaluatePreview(for rule: CleanupRule) async -> [FileEntry]? {
+        isPreviewingAutomation = true
+        automationPreview = []
+        let candidates: [FileEntry]
+        if let index = selectedDiskIndex,
+           let metadata = currentScanMetadata,
+           rule.roots.allSatisfy({
+               let rootPath = FilePath.standardized($0.path)
+               return FilePath.isStandardizedDescendant(metadata.rootPath, of: rootPath)
+                   || FilePath.isStandardizedDescendant(rootPath, of: metadata.rootPath)
+           }) {
+            do {
+                candidates = try await index.cleanupCandidates(for: rule)
+            } catch is CancellationError {
+                isPreviewingAutomation = false
+                return nil
+            } catch {
+                isPreviewingAutomation = false
+                errorMessage = error.localizedDescription
+                return nil
+            }
+        } else {
+            candidates = await CleanupEngine().scanCandidates(for: rule)
+        }
+        guard !Task.isCancelled else {
+            isPreviewingAutomation = false
+            return nil
+        }
+        automationPreview = candidates
+        isPreviewingAutomation = false
+        return candidates
+    }
+
+    private func chooseDirectory(title: String, prompt: String) -> URL? {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.prompt = prompt
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     func setScheduledServiceEnabled(_ enabled: Bool) {
@@ -883,17 +887,17 @@ final class ReliefAppModel {
         searchTask?.cancel()
         navigationTask?.cancel()
         scopeAnalysisTask?.cancel()
-        selectedDiskMetadata = presentation.metadata
+        currentScanMetadata = presentation.metadata
         selectedDiskIndex = index
-        diskFocusEntry = presentation.rootEntry
-        diskVisibleEntries = presentation.rootEntries
-        diskCategorySummaries = presentation.overview.categorySummaries
-        diskAgeBuckets = presentation.overview.ageBuckets
-        diskLargestFiles = presentation.overview.largestFiles
-        diskStaleLargeFiles = presentation.overview.staleLargeFiles
-        diskCleanupEntries = presentation.overview.cleanupEntries
-        diskCleanupEntriesByID = Dictionary(
-            uniqueKeysWithValues: diskCleanupEntries.map { ($0.id, $0) }
+        focusEntry = presentation.rootEntry
+        visibleDirectoryEntries = presentation.rootEntries
+        categorySummaries = presentation.overview.categorySummaries
+        ageBuckets = presentation.overview.ageBuckets
+        largestFiles = presentation.overview.largestFiles
+        staleLargeFiles = presentation.overview.staleLargeFiles
+        cleanupEntries = presentation.overview.cleanupEntries
+        cleanupEntriesByID = Dictionary(
+            uniqueKeysWithValues: cleanupEntries.map { ($0.id, $0) }
         )
         searchText = ""
         categoryFilter = nil
@@ -907,20 +911,20 @@ final class ReliefAppModel {
         additionalCleanupEntriesByID = [:]
         duplicateGroups = []
         focusPath = presentation.metadata.rootPath
-        scopeCategorySummaries = diskCategorySummaries
-        scopeActivityBuckets = diskAgeBuckets
+        scopeCategorySummaries = categorySummaries
+        scopeActivityBuckets = ageBuckets
         isAnalyzingScope = false
     }
 
     private func resetDiskPresentation() {
-        diskFocusEntry = nil
-        diskVisibleEntries = []
-        diskCategorySummaries = []
-        diskAgeBuckets = []
-        diskLargestFiles = []
-        diskStaleLargeFiles = []
-        diskCleanupEntries = []
-        diskCleanupEntriesByID = [:]
+        focusEntry = nil
+        visibleDirectoryEntries = []
+        categorySummaries = []
+        ageBuckets = []
+        largestFiles = []
+        staleLargeFiles = []
+        cleanupEntries = []
+        cleanupEntriesByID = [:]
     }
 
     private func finishScan(id: UUID) {
@@ -933,7 +937,7 @@ final class ReliefAppModel {
 
     private func scheduleSearch() {
         searchTask?.cancel()
-        guard hasSelectedScan else {
+        guard hasSelectedScan, hasActiveFilters else {
             searchResults = []
             searchResultsTruncated = false
             isSearching = false
@@ -945,16 +949,6 @@ final class ReliefAppModel {
         let minimumSize = minimumSizeFilter
         let scopePath = focus
         let visibleLimit = searchResultLimit
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || category != nil
-                || activityPeriod != nil
-                || minimumSize > 0
-        else {
-            searchResults = []
-            searchResultsTruncated = false
-            isSearching = false
-            return
-        }
         searchResults = []
         searchResultsTruncated = false
         isSearching = true
@@ -1056,8 +1050,8 @@ final class ReliefAppModel {
                 guard let self, !Task.isCancelled, self.focus == scopePath else {
                     return
                 }
-                self.diskFocusEntry = state.entry
-                self.diskVisibleEntries = state.children
+                self.focusEntry = state.entry
+                self.visibleDirectoryEntries = state.children
             } catch is CancellationError {
                 return
             } catch {
