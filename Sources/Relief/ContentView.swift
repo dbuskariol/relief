@@ -20,6 +20,17 @@ struct ContentView: View {
                 )
         }
         .navigationSplitViewStyle(.balanced)
+        .inspector(isPresented: inspectorBinding) {
+            Group {
+                if let entry = model.informationEntry {
+                    EntryInspector(entry: entry)
+                } else {
+                    ProgressView("Loading Info…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .inspectorColumnWidth(300)
+        }
         .alert("Relief", isPresented: errorAlertBinding) {
             Button("OK") {
                 model.errorMessage = nil
@@ -84,6 +95,15 @@ struct ContentView: View {
         case .history: HistoryView()
         case .settings: SettingsView()
         }
+    }
+
+    private var inspectorBinding: Binding<Bool> {
+        Binding(
+            get: { model.selectedSection == .explore && model.isInspectorPresented },
+            set: { presented in
+                model.isInspectorPresented = presented
+            }
+        )
     }
 
     private var errorAlertBinding: Binding<Bool> {
