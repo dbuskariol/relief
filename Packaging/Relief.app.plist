@@ -39,7 +39,7 @@
     <key>SUFeedURL</key>
     <string>https://github.com/dbuskariol/relief/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key>
-    <string>u3ajkPoSvLFVvyEnAaqzWdSfKV28nYKxYEWrGeniT+M=</string>
+    <string>suF6z7bxWAC4AnriIBTAIRgZ91Z4rCwlcMBYIe0BVRA=</string>
     <key>SURequireSignedFeed</key>
     <true/>
     <key>SUVerifyUpdateBeforeExtraction</key>
