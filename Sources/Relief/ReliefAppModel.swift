@@ -99,9 +99,14 @@ struct VolumeSummary: Identifiable {
     var usedFraction: Double { total > 0 ? Double(used) / Double(total) : 0 }
 }
 
-private struct ScopeComputedState: Sendable {
-    var categorySummaries: [CategorySummary]
-    var activityBuckets: [AgeBucket]
+private struct CategoryScopeKey: Equatable {
+    var scopePath: String
+    var activityFilter: FileActivityPeriod?
+}
+
+private struct ActivityScopeKey: Equatable {
+    var scopePath: String
+    var categoryFilter: FileCategory?
 }
 
 private struct DiskPresentationState: Sendable {
@@ -154,7 +159,12 @@ private struct DiskScopeState: Sendable {
 @Observable
 final class ReliefAppModel {
     var selectedSection: AppSection = .dashboard
-    var exploreViewMode: ExploreViewMode = .treemap
+    var exploreViewMode: ExploreViewMode = .treemap {
+        didSet {
+            guard oldValue != exploreViewMode else { return }
+            scheduleScopeAnalysisIfNeeded()
+        }
+    }
     var selectedSettingsCategory: ReliefSettingsCategory = .general
     var summaries: [ScanSummary] = []
     var currentScanMetadata: ScanMetadata?
@@ -162,40 +172,55 @@ final class ReliefAppModel {
     var scanLifecycle: ScanLifecycleState = .idle
     var fullDiskAccessStatus = FullDiskAccessProbe().check()
     var isLoadingSnapshot = false
+    var isLoadingDirectory = false
     var focusPath: String? {
         didSet {
             guard oldValue != focusPath else { return }
             selectedEntryID = nil
             searchResultLimit = Self.searchResultPageSize
-            scheduleVisibleEntries()
-            scheduleSearch()
-            scheduleScopeAnalysis()
+            if loadedDirectoryPath != focus {
+                scheduleVisibleEntries()
+            }
+            if !suppressFilterScheduling {
+                scheduleSearch()
+            }
+            scheduleScopeAnalysisIfNeeded()
         }
     }
     var searchText = "" {
         didSet {
             searchResultLimit = Self.searchResultPageSize
-            scheduleSearch()
+            if !suppressFilterScheduling {
+                scheduleSearch()
+            }
         }
     }
     var categoryFilter: FileCategory? {
         didSet {
             selectedEntryID = nil
             searchResultLimit = Self.searchResultPageSize
-            scheduleSearch()
+            if !suppressFilterScheduling {
+                scheduleSearch()
+                scheduleScopeAnalysisIfNeeded()
+            }
         }
     }
     var activityFilter: FileActivityPeriod? {
         didSet {
             selectedEntryID = nil
             searchResultLimit = Self.searchResultPageSize
-            scheduleSearch()
+            if !suppressFilterScheduling {
+                scheduleSearch()
+                scheduleScopeAnalysisIfNeeded()
+            }
         }
     }
     var minimumSizeFilter: Int64 = 0 {
         didSet {
             searchResultLimit = Self.searchResultPageSize
-            scheduleSearch()
+            if !suppressFilterScheduling {
+                scheduleSearch()
+            }
         }
     }
     var searchResults: [FileEntry] = []
@@ -242,6 +267,10 @@ final class ReliefAppModel {
     @ObservationIgnored private var scopeAnalysisTask: Task<Void, Never>?
     @ObservationIgnored private var navigationTask: Task<Void, Never>?
     @ObservationIgnored private var selectedDiskIndex: DiskSnapshotIndex?
+    @ObservationIgnored private var loadedDirectoryPath: String?
+    @ObservationIgnored private var loadedCategoryScope: CategoryScopeKey?
+    @ObservationIgnored private var loadedActivityScope: ActivityScopeKey?
+    @ObservationIgnored private var suppressFilterScheduling = false
     @ObservationIgnored private var cleanupEntriesByID: [UUID: FileEntry] = [:]
     @ObservationIgnored private var additionalCleanupEntriesByID: [UUID: FileEntry] = [:]
 
@@ -294,7 +323,7 @@ final class ReliefAppModel {
         currentScanMetadata?.issues.lazy.filter(\.isPermissionDenied).count ?? 0
     }
 
-    private var hasActiveFilters: Bool {
+    var hasActiveFilters: Bool {
         searchText.nilIfBlank != nil
             || categoryFilter != nil
             || activityFilter != nil
@@ -568,8 +597,11 @@ final class ReliefAppModel {
 
     func navigate(to entry: FileEntry) {
         if entry.isDirectory {
-            navigate(toPath: entry.path)
-            focusEntry = entry
+            let targetPath = FilePath.standardized(entry.path)
+            navigate(toPath: targetPath)
+            if focus == targetPath {
+                focusEntry = entry
+            }
         } else {
             selectedEntryID = entry.id
         }
@@ -581,13 +613,29 @@ final class ReliefAppModel {
         guard FilePath.isStandardizedDescendant(standardized, of: metadata.rootPath) else {
             return
         }
+        suppressFilterScheduling = true
         searchText = ""
         categoryFilter = nil
         activityFilter = nil
         minimumSizeFilter = 0
-        focusEntry = nil
-        focusPath = standardized
+        searchResultLimit = Self.searchResultPageSize
+        suppressFilterScheduling = false
+
+        searchTask?.cancel()
+        searchResults = []
+        searchResultsTruncated = false
+        isSearching = false
         selectedEntryID = nil
+
+        if focusPath != standardized {
+            focusEntry = nil
+            focusPath = standardized
+        } else {
+            if loadedDirectoryPath != standardized {
+                scheduleVisibleEntries()
+            }
+            scheduleScopeAnalysisIfNeeded()
+        }
     }
 
     func showInformation(for entry: FileEntry) {
@@ -887,10 +935,13 @@ final class ReliefAppModel {
         searchTask?.cancel()
         navigationTask?.cancel()
         scopeAnalysisTask?.cancel()
+        suppressFilterScheduling = true
         currentScanMetadata = presentation.metadata
         selectedDiskIndex = index
         focusEntry = presentation.rootEntry
         visibleDirectoryEntries = presentation.rootEntries
+        loadedDirectoryPath = presentation.metadata.rootPath
+        isLoadingDirectory = false
         categorySummaries = presentation.overview.categorySummaries
         ageBuckets = presentation.overview.ageBuckets
         largestFiles = presentation.overview.largestFiles
@@ -905,20 +956,37 @@ final class ReliefAppModel {
         minimumSizeFilter = 0
         searchResults = []
         searchResultsTruncated = false
+        isSearching = false
         selectedEntryID = nil
         isInspectorPresented = false
         cleanupSelection = []
         additionalCleanupEntriesByID = [:]
         duplicateGroups = []
-        focusPath = presentation.metadata.rootPath
         scopeCategorySummaries = categorySummaries
         scopeActivityBuckets = ageBuckets
+        loadedCategoryScope = CategoryScopeKey(
+            scopePath: presentation.metadata.rootPath,
+            activityFilter: nil
+        )
+        loadedActivityScope = ActivityScopeKey(
+            scopePath: presentation.metadata.rootPath,
+            categoryFilter: nil
+        )
         isAnalyzingScope = false
+        focusPath = presentation.metadata.rootPath
+        suppressFilterScheduling = false
     }
 
     private func resetDiskPresentation() {
         focusEntry = nil
         visibleDirectoryEntries = []
+        loadedDirectoryPath = nil
+        isLoadingDirectory = false
+        loadedCategoryScope = nil
+        loadedActivityScope = nil
+        scopeCategorySummaries = []
+        scopeActivityBuckets = []
+        isAnalyzingScope = false
         categorySummaries = []
         ageBuckets = []
         largestFiles = []
@@ -984,63 +1052,134 @@ final class ReliefAppModel {
         }
     }
 
-    private func scheduleScopeAnalysis() {
+    private func scheduleScopeAnalysisIfNeeded() {
         scopeAnalysisTask?.cancel()
         guard let metadata = currentScanMetadata else {
             scopeCategorySummaries = []
             scopeActivityBuckets = []
+            loadedCategoryScope = nil
+            loadedActivityScope = nil
             isAnalyzingScope = false
             return
         }
         let scopePath = focus
-        let category = categoryFilter
-        let activityPeriod = activityFilter
-        if scopePath == metadata.rootPath, category == nil, activityPeriod == nil {
-            scopeCategorySummaries = categorySummaries
-            scopeActivityBuckets = ageBuckets
+        switch exploreViewMode {
+        case .treemap, .list:
             isAnalyzingScope = false
             return
-        }
 
-        isAnalyzingScope = true
-        guard let index = selectedDiskIndex else {
-            isAnalyzingScope = false
-            return
-        }
-        scopeAnalysisTask = Task { [weak self] in
-            do {
-                async let categories = index.categorySummaries(
-                    under: scopePath,
-                    activityPeriod: activityPeriod
-                )
-                async let activity = index.ageBuckets(
-                    under: scopePath,
-                    category: category
-                )
-                let state = try await ScopeComputedState(
-                    categorySummaries: categories,
-                    activityBuckets: activity
-                )
-                guard let self, !Task.isCancelled, self.focus == scopePath else {
-                    return
-                }
-                self.scopeCategorySummaries = state.categorySummaries
-                self.scopeActivityBuckets = state.activityBuckets
-                self.isAnalyzingScope = false
-            } catch is CancellationError {
+        case .types:
+            guard categoryFilter == nil else {
+                isAnalyzingScope = false
                 return
-            } catch {
-                guard let self, !Task.isCancelled else { return }
-                self.isAnalyzingScope = false
-                self.errorMessage = error.localizedDescription
+            }
+            let activityPeriod = activityFilter
+            let key = CategoryScopeKey(scopePath: scopePath, activityFilter: activityPeriod)
+            if scopePath == metadata.rootPath, activityPeriod == nil {
+                scopeCategorySummaries = categorySummaries
+                loadedCategoryScope = key
+                isAnalyzingScope = false
+                return
+            }
+            if loadedCategoryScope == key {
+                isAnalyzingScope = false
+                return
+            }
+            scopeCategorySummaries = []
+            loadedCategoryScope = nil
+            isAnalyzingScope = true
+            guard let index = selectedDiskIndex else {
+                isAnalyzingScope = false
+                return
+            }
+            scopeAnalysisTask = Task { [weak self] in
+                do {
+                    let categories = try await index.categorySummaries(
+                        under: scopePath,
+                        activityPeriod: activityPeriod
+                    )
+                    guard let self,
+                          !Task.isCancelled,
+                          self.focus == scopePath,
+                          self.activityFilter == activityPeriod
+                    else {
+                        return
+                    }
+                    self.scopeCategorySummaries = categories
+                    self.loadedCategoryScope = key
+                    self.isAnalyzingScope = false
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard let self, !Task.isCancelled else { return }
+                    self.isAnalyzingScope = false
+                    self.errorMessage = error.localizedDescription
+                }
+            }
+
+        case .activity:
+            guard activityFilter == nil else {
+                isAnalyzingScope = false
+                return
+            }
+            let category = categoryFilter
+            let key = ActivityScopeKey(scopePath: scopePath, categoryFilter: category)
+            if scopePath == metadata.rootPath, category == nil {
+                scopeActivityBuckets = ageBuckets
+                loadedActivityScope = key
+                isAnalyzingScope = false
+                return
+            }
+            if loadedActivityScope == key {
+                isAnalyzingScope = false
+                return
+            }
+            scopeActivityBuckets = []
+            loadedActivityScope = nil
+            isAnalyzingScope = true
+            guard let index = selectedDiskIndex else {
+                isAnalyzingScope = false
+                return
+            }
+            scopeAnalysisTask = Task { [weak self] in
+                do {
+                    let buckets = try await index.ageBuckets(
+                        under: scopePath,
+                        category: category
+                    )
+                    guard let self,
+                          !Task.isCancelled,
+                          self.focus == scopePath,
+                          self.categoryFilter == category
+                    else {
+                        return
+                    }
+                    self.scopeActivityBuckets = buckets
+                    self.loadedActivityScope = key
+                    self.isAnalyzingScope = false
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard let self, !Task.isCancelled else { return }
+                    self.isAnalyzingScope = false
+                    self.errorMessage = error.localizedDescription
+                }
             }
         }
     }
 
     private func scheduleVisibleEntries() {
         navigationTask?.cancel()
-        guard let index = selectedDiskIndex else { return }
+        guard let index = selectedDiskIndex else {
+            visibleDirectoryEntries = []
+            loadedDirectoryPath = nil
+            isLoadingDirectory = false
+            return
+        }
         let scopePath = focus
+        visibleDirectoryEntries = []
+        loadedDirectoryPath = nil
+        isLoadingDirectory = true
         navigationTask = Task { [weak self] in
             do {
                 let state = try await DiskScopeState.load(
@@ -1052,10 +1191,13 @@ final class ReliefAppModel {
                 }
                 self.focusEntry = state.entry
                 self.visibleDirectoryEntries = state.children
+                self.loadedDirectoryPath = scopePath
+                self.isLoadingDirectory = false
             } catch is CancellationError {
                 return
             } catch {
                 guard let self, !Task.isCancelled else { return }
+                self.isLoadingDirectory = false
                 self.errorMessage = error.localizedDescription
             }
         }
