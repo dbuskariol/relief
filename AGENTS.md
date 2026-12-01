@@ -48,20 +48,15 @@ This guide applies to the complete Relief repository. Direct user instructions t
 The repository gate is:
 
 ```sh
-Scripts/verify-ci.sh
+make verify
 ```
 
 For focused work:
 
 ```sh
+make build
+make test
 swift test
-xcodebuild \
-  -project Relief.xcodeproj \
-  -scheme Relief \
-  -configuration Debug \
-  -destination "platform=macOS,arch=$(uname -m)" \
-  -derivedDataPath "$HOME/Library/Developer/Xcode/DerivedData/Relief/Focused" \
-  test
 ```
 
 For user-visible work, launch the actual built app and exercise pointer, keyboard, loading, empty, error, cancellation, resize, menu, and alternate workspace states with Computer Use. Do not substitute source inspection for UI acceptance.

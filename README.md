@@ -131,17 +131,21 @@ Requirements:
 - XcodeGen
 
 ```sh
-swift test
-Scripts/verify-ci.sh
+make build   # Debug build for host arch
+make test    # Unit tests (no signing required)
+make run     # Build and open the Debug .app
+make verify  # Tests + git diff --check + unsigned universal Release build
 ```
 
-`Scripts/verify-ci.sh` runs the full Swift suite, regenerates and validates the Xcode project, builds Debug and Release, and checks privacy, entitlements, bundle metadata, scripts, signing assumptions, and packaged structure. GitHub runs the same gate on native Apple-silicon and Intel macOS 26 runners.
+`make verify` regenerates the Xcode project via XcodeGen, runs the Debug unit test suite, checks `git diff --check`, and builds an unsigned universal (`arm64` + `x86_64`) Release app with external DerivedData. GitHub Actions runs the same verification pipeline (plus `swift test`) through [`dbuskariol/macos-release-kit`](https://github.com/dbuskariol/macos-release-kit).
+
+For local development installs into `/Applications/Relief.app` that preserve macOS Full Disk Access grants across rebuilds, run `make install-dev`.
 
 ## Release trust
 
-The release pipeline builds a universal Hardened Runtime archive, verifies nested code and production entitlements, requires Developer ID signing, notarizes and staples the app and DMG, signs the Sparkle archive with EdDSA, verifies the embedded update key, checks Gatekeeper, and publishes checksums plus machine-readable provenance.
+Releases are built and published by the shared [`dbuskariol/macos-release-kit`](https://github.com/dbuskariol/macos-release-kit) GitHub Actions pipeline. Pushing a `v*` tag builds a universal Hardened Runtime archive, signs with Developer ID, notarizes and staples the app and DMG, signs the Sparkle archive and `appcast.xml` with EdDSA, verifies Gatekeeper and DMG integrity, and publishes `SHA256SUMS` plus a machine-readable `release.json` manifest.
 
-See [Releasing](Documentation/RELEASING.md) for rehearsal, publication, and verification gates.
+See [Releasing](Documentation/RELEASING.md) for version bumping, tagging, and required secrets.
 
 ## Documentation
 

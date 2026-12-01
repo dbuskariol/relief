@@ -307,7 +307,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 1430;
+				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 				};
 			};
@@ -329,8 +329,8 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				9030FA87B0634A39AD5C8E6D /* Relief */,
 				97C5540DADEF24C687747433 /* ReliefAgent */,
+				9030FA87B0634A39AD5C8E6D /* Relief */,
 				DD5D3B138E85B4E49B556985 /* ReliefCoreTests */,
 			);
 		};
