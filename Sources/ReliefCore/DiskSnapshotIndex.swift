@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SQLite3
 
 public actor DiskSnapshotIndex {
@@ -69,6 +70,12 @@ public actor DiskSnapshotIndex {
         )
         """
 
+    private static let queryQueue = DispatchQueue(
+        label: "com.relief.mac.snapshot-query",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
     private let url: URL
     private var readDatabase: SQLiteDatabase?
     private var cachedHeader: Header?
@@ -86,6 +93,7 @@ public actor DiskSnapshotIndex {
     }
 
     public func directory(at path: String) throws -> FileEntry? {
+        let standardized = FilePath.standardized(path)
         let statement = try reader().prepare(
             """
             SELECT \(Self.entryColumns)
@@ -94,17 +102,18 @@ public actor DiskSnapshotIndex {
             LIMIT 1
             """
         )
-        try statement.bindText(path, at: 1)
+        try statement.bindText(standardized, at: 1)
         guard try statement.stepRow() else { return nil }
         return try Self.readEntry(from: statement)
     }
 
     public func children(of path: String) throws -> [FileEntry] {
+        let standardized = FilePath.standardized(path)
         let database = try reader()
         let parent = try database.prepare(
             "SELECT row_id FROM entries WHERE path = ? AND (flags & 1) != 0 LIMIT 1"
         )
-        try parent.bindText(path, at: 1)
+        try parent.bindText(standardized, at: 1)
         guard try parent.stepRow() else { return [] }
         let parentID = parent.int64(at: 0)
 
@@ -112,15 +121,16 @@ public actor DiskSnapshotIndex {
             """
             SELECT \(Self.entryColumns)
             FROM entries
-            WHERE parent_id = ?
+            WHERE parent_id = ? AND row_id != ?
             ORDER BY allocated_size DESC, name COLLATE NOCASE, path
             """
         )
         try statement.bindInt64(parentID, at: 1)
+        try statement.bindInt64(parentID, at: 2)
         return try Self.readEntries(from: statement)
     }
 
-    public func search(
+    public nonisolated func search(
         _ query: String,
         scopePath: String,
         minimumSize: Int64 = 0,
@@ -128,254 +138,312 @@ public actor DiskSnapshotIndex {
         activityPeriod: FileActivityPeriod? = nil,
         now: Date = .now,
         limit: Int = 5_000
-    ) throws -> [FileEntry] {
+    ) async throws -> [FileEntry] {
         guard limit > 0 else { return [] }
-        let database = try reader()
-        var clauses = ["e.path != ?", "e.allocated_size >= ?"]
-        var binders: [(SQLiteStatement, Int32) throws -> Void] = [
-            { try $0.bindText(scopePath, at: $1) },
-            { try $0.bindInt64(minimumSize, at: $1) },
-        ]
-        if let trimmed = query.nilIfBlank {
-            for term in trimmed.split(whereSeparator: \.isWhitespace) {
-                clauses.append("e.path LIKE ? ESCAPE '\\' COLLATE NOCASE")
-                let pattern = "%\(Self.escapeLike(String(term)))%"
-                binders.append { try $0.bindText(pattern, at: $1) }
+        let standardizedScope = FilePath.standardized(scopePath)
+        return try await withInterruptibleDatabase { database in
+            var clauses = ["e.path != ?", "e.allocated_size >= ?"]
+            var binders: [(SQLiteStatement, Int32) throws -> Void] = [
+                { try $0.bindText(standardizedScope, at: $1) },
+                { try $0.bindInt64(minimumSize, at: $1) },
+            ]
+            if let trimmed = query.nilIfBlank {
+                for term in trimmed.split(whereSeparator: \.isWhitespace) {
+                    clauses.append("e.path LIKE ? ESCAPE '\\' COLLATE NOCASE")
+                    let pattern = "%\(Self.escapeLike(String(term)))%"
+                    binders.append { try $0.bindText(pattern, at: $1) }
+                }
             }
-        }
-        if let category,
-           let categoryNumber = FileCategory.allCases.firstIndex(of: category) {
-            clauses.append("e.category = ?")
-            binders.append { try $0.bindInt64(Int64(categoryNumber), at: $1) }
-        }
-        if let activityPeriod {
-            let (activityClauses, values) = Self.activityClauses(for: activityPeriod, now: now)
-            clauses.append(contentsOf: activityClauses)
-            for value in values {
-                binders.append { try $0.bindDouble(value, at: $1) }
+            if let category,
+               let categoryNumber = FileCategory.allCases.firstIndex(of: category) {
+                clauses.append("e.category = ?")
+                binders.append { try $0.bindInt64(Int64(categoryNumber), at: $1) }
             }
-        }
-        let statement = try database.prepare(
-            """
-            \(Self.subtreeCTE)
-            SELECT \(Self.prefixedEntryColumns)
-            FROM entries AS e
-            JOIN subtree ON subtree.row_id = e.row_id
-            WHERE \(clauses.joined(separator: " AND "))
-            ORDER BY e.allocated_size DESC, e.name COLLATE NOCASE, e.path
-            LIMIT ?
-            """
-        )
-        try statement.bindText(scopePath, at: 1)
-        var index: Int32 = 2
-        for binder in binders {
-            try binder(statement, index)
-            index += 1
-        }
-        try statement.bindInt64(Int64(limit), at: index)
-        return try Self.readEntries(from: statement)
-    }
-
-    public func categorySummaries(
-        under scopePath: String,
-        activityPeriod: FileActivityPeriod? = nil,
-        now: Date = .now
-    ) throws -> [CategorySummary] {
-        var clauses = ["(e.flags & 1) = 0"]
-        var dateValues: [Double] = []
-        if let activityPeriod {
-            let (activityClauses, values) = Self.activityClauses(for: activityPeriod, now: now)
-            clauses.append(contentsOf: activityClauses)
-            dateValues.append(contentsOf: values)
-        }
-        let statement = try reader().prepare(
-            """
-            \(Self.subtreeCTE)
-            SELECT e.category, SUM(e.allocated_size), COUNT(*)
-            FROM entries AS e
-            JOIN subtree ON subtree.row_id = e.row_id
-            WHERE \(clauses.joined(separator: " AND "))
-            GROUP BY e.category
-            ORDER BY SUM(e.allocated_size) DESC
-            """
-        )
-        try statement.bindText(scopePath, at: 1)
-        for (offset, value) in dateValues.enumerated() {
-            try statement.bindDouble(value, at: Int32(offset + 2))
-        }
-        var values: [CategorySummary] = []
-        while try statement.stepRow() {
-            let categoryIndex = Int(statement.int64(at: 0))
-            guard FileCategory.allCases.indices.contains(categoryIndex) else {
-                throw ReliefError.invalidSnapshot
+            if let activityPeriod {
+                let (activityClauses, values) = Self.activityClauses(for: activityPeriod, now: now)
+                clauses.append(contentsOf: activityClauses)
+                for value in values {
+                    binders.append { try $0.bindDouble(value, at: $1) }
+                }
             }
-            values.append(
-                CategorySummary(
-                    category: FileCategory.allCases[categoryIndex],
-                    size: statement.int64(at: 1),
-                    fileCount: Int(statement.int64(at: 2))
-                )
-            )
-        }
-        return values
-    }
-
-    public func ageBuckets(
-        under scopePath: String,
-        category: FileCategory? = nil,
-        now: Date = .now
-    ) throws -> [AgeBucket] {
-        let day: TimeInterval = 86_400
-        let week = now.addingTimeInterval(-7 * day).timeIntervalSinceReferenceDate
-        let month = now.addingTimeInterval(-30 * day).timeIntervalSinceReferenceDate
-        let sixMonths = now.addingTimeInterval(-180 * day).timeIntervalSinceReferenceDate
-        let year = now.addingTimeInterval(-365 * day).timeIntervalSinceReferenceDate
-        let statement = try reader().prepare(
-            """
-            \(Self.subtreeCTE)
-            SELECT
-                CASE
-                    WHEN COALESCE(e.modified_at, ?) >= ? THEN 0
-                    WHEN COALESCE(e.modified_at, ?) >= ? THEN 1
-                    WHEN COALESCE(e.modified_at, ?) >= ? THEN 2
-                    WHEN COALESCE(e.modified_at, ?) >= ? THEN 3
-                    ELSE 4
-                END AS period,
-                COALESCE(SUM(e.allocated_size), 0),
-                COUNT(*)
-            FROM entries AS e
-            JOIN subtree ON subtree.row_id = e.row_id
-            WHERE (e.flags & 1) = 0
-                \(category == nil ? "" : "AND e.category = ?")
-            GROUP BY period
-            """
-        )
-        try statement.bindText(scopePath, at: 1)
-        let referenceTime = now.timeIntervalSinceReferenceDate
-        for (offset, threshold) in [week, month, sixMonths, year].enumerated() {
-            let start = Int32(2 + offset * 2)
-            try statement.bindDouble(referenceTime, at: start)
-            try statement.bindDouble(threshold, at: start + 1)
-        }
-        if let category,
-           let categoryIndex = FileCategory.allCases.firstIndex(of: category) {
-            try statement.bindInt64(Int64(categoryIndex), at: 10)
-        }
-        var values = FileActivityPeriod.allCases.map {
-            AgeBucket(period: $0, size: 0, fileCount: 0)
-        }
-        while try statement.stepRow() {
-            let index = Int(statement.int64(at: 0))
-            guard values.indices.contains(index) else { throw ReliefError.invalidSnapshot }
-            values[index].size = statement.int64(at: 1)
-            values[index].fileCount = Int(statement.int64(at: 2))
-        }
-        return values
-    }
-
-    public func largestFiles(
-        minimumSize: Int64 = 0,
-        olderThan: Date? = nil,
-        limit: Int
-    ) throws -> [FileEntry] {
-        guard limit > 0 else { return [] }
-        var sql =
-            """
-            SELECT \(Self.entryColumns)
-            FROM entries
-            WHERE (flags & 1) = 0 AND allocated_size >= ?
-            """
-        if olderThan != nil {
-            sql += " AND modified_at < ?"
-        }
-        sql += " ORDER BY allocated_size DESC, name COLLATE NOCASE, path LIMIT ?"
-        let statement = try reader().prepare(sql)
-        try statement.bindInt64(minimumSize, at: 1)
-        var index: Int32 = 2
-        if let olderThan {
-            try statement.bindDouble(olderThan.timeIntervalSinceReferenceDate, at: index)
-            index += 1
-        }
-        try statement.bindInt64(Int64(limit), at: index)
-        return try Self.readEntries(from: statement)
-    }
-
-    public func duplicateCandidates(
-        minimumSize: Int64 = 1_000_000
-    ) throws -> [FileEntry] {
-        let statement = try reader().prepare(
-            """
-            SELECT \(Self.prefixedEntryColumns)
-            FROM entries AS e
-            JOIN (
-                SELECT logical_size
-                FROM entries
-                WHERE (flags & 1) = 0 AND logical_size >= ?
-                GROUP BY logical_size
-                HAVING COUNT(*) > 1
-            ) AS duplicate_sizes
-              ON duplicate_sizes.logical_size = e.logical_size
-            WHERE (e.flags & 1) = 0
-            ORDER BY e.logical_size DESC, e.path
-            """
-        )
-        try statement.bindInt64(minimumSize, at: 1)
-        return try Self.readEntries(from: statement)
-    }
-
-    public func cleanupCandidates(
-        for rule: CleanupRule,
-        now: Date = .now
-    ) throws -> [FileEntry] {
-        guard rule.limits.maximumItems > 0, rule.limits.maximumBytes > 0 else {
-            return []
-        }
-        let metadata = try metadata()
-        let matcher = RuleMatcher()
-        var best = FileEntryTopK(limit: rule.limits.maximumItems)
-        var seen: Set<UUID> = []
-        seen.reserveCapacity(rule.limits.maximumItems)
-
-        for location in rule.roots {
-            let path = FilePath.standardized(location.path)
-            let rootWithinLocation = FilePath.isStandardizedDescendant(metadata.rootPath, of: path)
-            guard rootWithinLocation || FilePath.isStandardizedDescendant(path, of: metadata.rootPath) else {
-                continue
-            }
-            let scope = rootWithinLocation ? metadata.rootPath : path
-            let statement = try reader().prepare(
+            let statement = try database.prepare(
                 """
                 \(Self.subtreeCTE)
                 SELECT \(Self.prefixedEntryColumns)
                 FROM entries AS e
                 JOIN subtree ON subtree.row_id = e.row_id
-                WHERE (e.flags & 1) = 0
+                WHERE \(clauses.joined(separator: " AND "))
+                ORDER BY e.allocated_size DESC, e.name COLLATE NOCASE, e.path
+                LIMIT ?
                 """
             )
-            try statement.bindText(scope, at: 1)
+            try statement.bindText(standardizedScope, at: 1)
+            var index: Int32 = 2
+            for binder in binders {
+                try binder(statement, index)
+                index += 1
+            }
+            try statement.bindInt64(Int64(limit), at: index)
+            return try Self.readEntries(from: statement)
+        }
+    }
+
+    public nonisolated func categorySummaries(
+        under scopePath: String,
+        activityPeriod: FileActivityPeriod? = nil,
+        now: Date = .now
+    ) async throws -> [CategorySummary] {
+        let standardizedScope = FilePath.standardized(scopePath)
+        return try await withInterruptibleDatabase { database in
+            var clauses = ["(e.flags & 1) = 0"]
+            var dateValues: [Double] = []
+            if let activityPeriod {
+                let (activityClauses, values) = Self.activityClauses(for: activityPeriod, now: now)
+                clauses.append(contentsOf: activityClauses)
+                dateValues.append(contentsOf: values)
+            }
+            let statement = try database.prepare(
+                """
+                \(Self.subtreeCTE)
+                SELECT e.category, SUM(e.allocated_size), COUNT(*)
+                FROM entries AS e
+                JOIN subtree ON subtree.row_id = e.row_id
+                WHERE \(clauses.joined(separator: " AND "))
+                GROUP BY e.category
+                ORDER BY SUM(e.allocated_size) DESC
+                """
+            )
+            try statement.bindText(standardizedScope, at: 1)
+            for (offset, value) in dateValues.enumerated() {
+                try statement.bindDouble(value, at: Int32(offset + 2))
+            }
+            var values: [CategorySummary] = []
             while try statement.stepRow() {
-                try Task.checkCancellation()
-                let entry = try Self.readEntry(from: statement)
-                guard seen.insert(entry.id).inserted,
-                      matcher.matches(entry, filter: rule.filter, now: now)
-                else {
+                let categoryIndex = Int(statement.int64(at: 0))
+                guard FileCategory.allCases.indices.contains(categoryIndex) else {
+                    throw ReliefError.invalidSnapshot
+                }
+                values.append(
+                    CategorySummary(
+                        category: FileCategory.allCases[categoryIndex],
+                        size: statement.int64(at: 1),
+                        fileCount: Int(statement.int64(at: 2))
+                    )
+                )
+            }
+            return values
+        }
+    }
+
+    public nonisolated func ageBuckets(
+        under scopePath: String,
+        category: FileCategory? = nil,
+        now: Date = .now
+    ) async throws -> [AgeBucket] {
+        let standardizedScope = FilePath.standardized(scopePath)
+        return try await withInterruptibleDatabase { database in
+            let day: TimeInterval = 86_400
+            let week = now.addingTimeInterval(-7 * day).timeIntervalSinceReferenceDate
+            let month = now.addingTimeInterval(-30 * day).timeIntervalSinceReferenceDate
+            let sixMonths = now.addingTimeInterval(-180 * day).timeIntervalSinceReferenceDate
+            let year = now.addingTimeInterval(-365 * day).timeIntervalSinceReferenceDate
+            let statement = try database.prepare(
+                """
+                \(Self.subtreeCTE)
+                SELECT
+                    CASE
+                        WHEN COALESCE(e.modified_at, ?) >= ? THEN 0
+                        WHEN COALESCE(e.modified_at, ?) >= ? THEN 1
+                        WHEN COALESCE(e.modified_at, ?) >= ? THEN 2
+                        WHEN COALESCE(e.modified_at, ?) >= ? THEN 3
+                        ELSE 4
+                    END AS period,
+                    COALESCE(SUM(e.allocated_size), 0),
+                    COUNT(*)
+                FROM entries AS e
+                JOIN subtree ON subtree.row_id = e.row_id
+                WHERE (e.flags & 1) = 0
+                    \(category == nil ? "" : "AND e.category = ?")
+                GROUP BY period
+                """
+            )
+            try statement.bindText(standardizedScope, at: 1)
+            let referenceTime = now.timeIntervalSinceReferenceDate
+            for (offset, threshold) in [week, month, sixMonths, year].enumerated() {
+                let start = Int32(2 + offset * 2)
+                try statement.bindDouble(referenceTime, at: start)
+                try statement.bindDouble(threshold, at: start + 1)
+            }
+            if let category,
+               let categoryIndex = FileCategory.allCases.firstIndex(of: category) {
+                try statement.bindInt64(Int64(categoryIndex), at: 10)
+            }
+            var values = FileActivityPeriod.allCases.map {
+                AgeBucket(period: $0, size: 0, fileCount: 0)
+            }
+            while try statement.stepRow() {
+                let index = Int(statement.int64(at: 0))
+                guard values.indices.contains(index) else { throw ReliefError.invalidSnapshot }
+                values[index].size = statement.int64(at: 1)
+                values[index].fileCount = Int(statement.int64(at: 2))
+            }
+            return values
+        }
+    }
+
+    public nonisolated func largestFiles(
+        minimumSize: Int64 = 0,
+        olderThan: Date? = nil,
+        limit: Int
+    ) async throws -> [FileEntry] {
+        guard limit > 0 else { return [] }
+        return try await withInterruptibleDatabase { database in
+            var sql =
+                """
+                SELECT \(Self.entryColumns)
+                FROM entries
+                WHERE (flags & 1) = 0 AND allocated_size >= ?
+                """
+            if olderThan != nil {
+                sql += " AND modified_at < ?"
+            }
+            sql += " ORDER BY allocated_size DESC, name COLLATE NOCASE, path LIMIT ?"
+            let statement = try database.prepare(sql)
+            try statement.bindInt64(minimumSize, at: 1)
+            var index: Int32 = 2
+            if let olderThan {
+                try statement.bindDouble(olderThan.timeIntervalSinceReferenceDate, at: index)
+                index += 1
+            }
+            try statement.bindInt64(Int64(limit), at: index)
+            return try Self.readEntries(from: statement)
+        }
+    }
+
+    public nonisolated func duplicateCandidates(
+        minimumSize: Int64 = 1_000_000
+    ) async throws -> [FileEntry] {
+        try await withInterruptibleDatabase { database in
+            let statement = try database.prepare(
+                """
+                SELECT \(Self.prefixedEntryColumns)
+                FROM entries AS e
+                JOIN (
+                    SELECT logical_size
+                    FROM entries
+                    WHERE (flags & 1) = 0 AND logical_size >= ?
+                    GROUP BY logical_size
+                    HAVING COUNT(*) > 1
+                ) AS duplicate_sizes
+                  ON duplicate_sizes.logical_size = e.logical_size
+                WHERE (e.flags & 1) = 0
+                ORDER BY e.logical_size DESC, e.path
+                """
+            )
+            try statement.bindInt64(minimumSize, at: 1)
+            return try Self.readEntries(from: statement)
+        }
+    }
+
+    public nonisolated func cleanupCandidates(
+        for rule: CleanupRule,
+        now: Date = .now
+    ) async throws -> [FileEntry] {
+        guard rule.limits.maximumItems > 0, rule.limits.maximumBytes > 0 else {
+            return []
+        }
+        let metadata = try await metadata()
+        return try await withInterruptibleDatabase { database in
+            let matcher = RuleMatcher()
+            var best = FileEntryTopK(limit: rule.limits.maximumItems)
+            var seen: Set<UUID> = []
+            seen.reserveCapacity(rule.limits.maximumItems)
+
+            for location in rule.roots {
+                let path = FilePath.standardized(location.path)
+                let rootWithinLocation = FilePath.isStandardizedDescendant(metadata.rootPath, of: path)
+                guard rootWithinLocation || FilePath.isStandardizedDescendant(path, of: metadata.rootPath) else {
                     continue
                 }
-                best.insert(entry)
+                let scope = rootWithinLocation ? metadata.rootPath : path
+                let statement = try database.prepare(
+                    """
+                    \(Self.subtreeCTE)
+                    SELECT \(Self.prefixedEntryColumns)
+                    FROM entries AS e
+                    JOIN subtree ON subtree.row_id = e.row_id
+                    WHERE (e.flags & 1) = 0
+                    """
+                )
+                try statement.bindText(scope, at: 1)
+                while try statement.stepRow() {
+                    let entry = try Self.readEntry(from: statement)
+                    guard seen.insert(entry.id).inserted,
+                          matcher.matches(entry, filter: rule.filter, now: now)
+                    else {
+                        continue
+                    }
+                    best.insert(entry)
+                }
             }
-        }
 
-        var bytes: Int64 = 0
-        var result: [FileEntry] = []
-        result.reserveCapacity(rule.limits.maximumItems)
-        for entry in best.sortedEntries() {
-            guard bytes + entry.effectiveSize <= rule.limits.maximumBytes else {
-                continue
+            var bytes: Int64 = 0
+            var result: [FileEntry] = []
+            result.reserveCapacity(rule.limits.maximumItems)
+            for entry in best.sortedEntries() {
+                guard bytes + entry.effectiveSize <= rule.limits.maximumBytes else {
+                    continue
+                }
+                result.append(entry)
+                bytes += entry.effectiveSize
             }
-            result.append(entry)
-            bytes += entry.effectiveSize
+            return result
         }
-        return result
+    }
+
+    private nonisolated func withInterruptibleDatabase<T: Sendable>(
+        _ operation: @Sendable @escaping (SQLiteDatabase) throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        let databaseURL = url
+        let controller = InterruptController()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                Self.queryQueue.async {
+                    do {
+                        guard !controller.isInterrupted else {
+                            throw CancellationError()
+                        }
+                        let database = try SQLiteDatabase(
+                            url: databaseURL,
+                            flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX
+                        )
+                        try database.execute("PRAGMA query_only = ON")
+                        try database.execute("PRAGMA cache_size = -16384")
+                        try database.execute("PRAGMA mmap_size = 268435456")
+                        guard let handle = database.rawHandle,
+                              controller.attach(handle)
+                        else {
+                            try? database.close()
+                            throw CancellationError()
+                        }
+                        defer {
+                            controller.detach()
+                            try? database.close()
+                        }
+                        let result = try operation(database)
+                        if controller.isInterrupted {
+                            throw CancellationError()
+                        }
+                        continuation.resume(returning: result)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            controller.interrupt()
+        }
     }
 
     private func reader() throws -> SQLiteDatabase {
@@ -731,8 +799,45 @@ public actor DiskSnapshotIndex {
         return value
     }
 
+    private final class InterruptController: Sendable {
+        private let state = OSAllocatedUnfairLock(initialState: (handle: UInt(0), interrupted: false))
+
+        var isInterrupted: Bool {
+            state.withLock(\.interrupted)
+        }
+
+        func attach(_ handle: OpaquePointer) -> Bool {
+            let address = UInt(bitPattern: handle)
+            return state.withLock { current in
+                guard !current.interrupted else { return false }
+                current.handle = address
+                return true
+            }
+        }
+
+        func detach() {
+            state.withLock { current in
+                current.handle = 0
+            }
+        }
+
+        func interrupt() {
+            state.withLock { current in
+                current.interrupted = true
+                if current.handle != 0,
+                   let pointer = OpaquePointer(bitPattern: current.handle) {
+                    sqlite3_interrupt(pointer)
+                }
+            }
+        }
+    }
+
     private final class SQLiteDatabase {
         private var handle: OpaquePointer?
+
+        var rawHandle: OpaquePointer? {
+            handle
+        }
 
         init(url: URL, flags: Int32) throws {
             var database: OpaquePointer?
@@ -886,13 +991,16 @@ public actor DiskSnapshotIndex {
 
         func stepDone() throws {
             let result = sqlite3_step(statement)
-            guard result == SQLITE_DONE else { throw error(result) }
+            if result == SQLITE_DONE { return }
+            if result == SQLITE_INTERRUPT { throw CancellationError() }
+            throw error(result)
         }
 
         func stepRow() throws -> Bool {
             let result = sqlite3_step(statement)
             if result == SQLITE_ROW { return true }
             if result == SQLITE_DONE { return false }
+            if result == SQLITE_INTERRUPT { throw CancellationError() }
             throw error(result)
         }
 

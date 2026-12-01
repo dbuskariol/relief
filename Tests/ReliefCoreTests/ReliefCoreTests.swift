@@ -459,6 +459,196 @@ struct SnapshotStoreTests {
         ).map(\.name) == ["Xcode.xip", "Install.dmg"])
     }
 
+    @Test("Deep multi-level directory trees drill down without self-references")
+    func deepMultiLevelNavigation() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storeDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: storeDirectory) }
+
+        let levels = ["level1", "level2", "level3", "level4", "level5", "level6", "level7", "level8"]
+        var current = root
+        var expectedPaths = [root.standardizedFileURL.path]
+        for (offset, name) in levels.enumerated() {
+            current = current.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: current, withIntermediateDirectories: true)
+            expectedPaths.append(current.standardizedFileURL.path)
+            let marker = current.appendingPathComponent("file-\(offset).txt")
+            try Data(repeating: UInt8(offset + 1), count: 4_096 * (offset + 1)).write(to: marker)
+        }
+
+        let snapshot = try await FileScanner().scan(root: root)
+        let store = SnapshotStore(directory: storeDirectory)
+        _ = try await store.save(snapshot)
+        let index = try await store.index(id: snapshot.id)
+
+        for depth in 0..<(expectedPaths.count - 1) {
+            let folderPath = expectedPaths[depth]
+            let nextFolderPath = expectedPaths[depth + 1]
+
+            let directory = try #require(try await index.directory(at: folderPath))
+            #expect(directory.path == folderPath)
+            #expect(directory.isDirectory)
+
+            let children = try await index.children(of: folderPath)
+            #expect(!children.contains { $0.path == folderPath })
+            #expect(children.contains { $0.path == nextFolderPath && $0.isDirectory })
+
+            // Trailing slashes standardize to the same directory scope.
+            let childrenWithTrailingSlash = try await index.children(of: folderPath + "/")
+            #expect(childrenWithTrailingSlash.map(\.path) == children.map(\.path))
+        }
+
+        let deepestPath = try #require(expectedPaths.last)
+        let leafChildren = try await index.children(of: deepestPath)
+        #expect(leafChildren.map(\.name) == ["file-7.txt"])
+        #expect(!leafChildren.contains { $0.path == deepestPath })
+
+        let deepCategories = try await index.categorySummaries(under: expectedPaths[4])
+        #expect(deepCategories.reduce(0) { $0 + $1.fileCount } == 5)
+        let deepSearch = try await index.search("file-7", scopePath: expectedPaths[2])
+        #expect(deepSearch.map(\.name) == ["file-7.txt"])
+    }
+
+    @Test("Startup-volume hierarchy drills cleanly through /Users/<name> descendants")
+    func startupVolumeUsersDrillDown() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+
+        let entries = [
+            FileEntry(path: "/", name: "/", isDirectory: true, logicalSize: 600, allocatedSize: 600, descendantFileCount: 3, modifiedAt: now, category: .other),
+            FileEntry(path: "/Users", name: "Users", isDirectory: true, logicalSize: 600, allocatedSize: 600, descendantFileCount: 3, modifiedAt: now, category: .other),
+            FileEntry(path: "/Users/alice", name: "alice", isDirectory: true, logicalSize: 550, allocatedSize: 550, descendantFileCount: 2, modifiedAt: now, category: .code),
+            FileEntry(path: "/Users/Shared", name: "Shared", isDirectory: true, logicalSize: 50, allocatedSize: 50, descendantFileCount: 1, modifiedAt: now, category: .document),
+            FileEntry(path: "/Users/Shared/readme.txt", name: "readme.txt", isDirectory: false, logicalSize: 50, allocatedSize: 50, descendantFileCount: 1, modifiedAt: now, category: .document),
+            FileEntry(path: "/Users/alice/Documents", name: "Documents", isDirectory: true, logicalSize: 400, allocatedSize: 400, descendantFileCount: 1, modifiedAt: now, category: .code),
+            FileEntry(path: "/Users/alice/Library", name: "Library", isDirectory: true, logicalSize: 150, allocatedSize: 150, descendantFileCount: 1, modifiedAt: now, category: .other),
+            FileEntry(path: "/Users/alice/Documents/Projects", name: "Projects", isDirectory: true, logicalSize: 400, allocatedSize: 400, descendantFileCount: 1, modifiedAt: now, category: .code),
+            FileEntry(path: "/Users/alice/Documents/Projects/app.swift", name: "app.swift", isDirectory: false, logicalSize: 400, allocatedSize: 400, descendantFileCount: 1, modifiedAt: now, category: .code),
+            FileEntry(path: "/Users/alice/Library/cache.dat", name: "cache.dat", isDirectory: false, logicalSize: 150, allocatedSize: 150, descendantFileCount: 1, modifiedAt: now, category: .other),
+        ]
+        let snapshot = ScanSnapshot(
+            rootPath: "/",
+            volumeName: "Macintosh HD",
+            startedAt: now.addingTimeInterval(-10),
+            finishedAt: now,
+            options: ScanOptions(),
+            entries: entries
+        )
+
+        let index = DiskSnapshotIndex(url: directory.appendingPathComponent("startup.reliefscan"))
+        try await index.build(from: snapshot)
+
+        let rootChildren = try await index.children(of: "/")
+        #expect(rootChildren.map(\.path) == ["/Users"])
+
+        let usersChildren = try await index.children(of: "/Users")
+        #expect(usersChildren.map(\.path) == ["/Users/alice", "/Users/Shared"])
+
+        let aliceChildren = try await index.children(of: "/Users/alice")
+        #expect(aliceChildren.map(\.path) == ["/Users/alice/Documents", "/Users/alice/Library"])
+        #expect(!aliceChildren.contains { $0.path == "/Users/alice" })
+
+        let projectsChildren = try await index.children(of: "/Users/alice/Documents/Projects")
+        #expect(projectsChildren.map(\.path) == ["/Users/alice/Documents/Projects/app.swift"])
+
+        let aliceCategories = try await index.categorySummaries(under: "/Users/alice")
+        #expect(aliceCategories.map(\.category) == [.code, .other])
+        #expect(aliceCategories.first?.size == 400)
+    }
+
+    @Test("Directory navigation runs concurrently with interruptible subtree analysis")
+    func concurrentNavigationAndInterruptibleAnalysis() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+
+        var entries: [FileEntry] = []
+        var totalSize: Int64 = 0
+        var totalFiles = 0
+        let folderCount = 20
+        let filesPerFolder = 250
+
+        for folderIndex in 0..<folderCount {
+            let folderPath = "/Users/alice/Folder-\(folderIndex)"
+            var folderSize: Int64 = 0
+            for fileIndex in 0..<filesPerFolder {
+                let size = Int64((fileIndex + 1) * 1_024)
+                folderSize += size
+                totalSize += size
+                totalFiles += 1
+                entries.append(
+                    FileEntry(
+                        path: "\(folderPath)/item-\(fileIndex).bin",
+                        name: "item-\(fileIndex).bin",
+                        isDirectory: false,
+                        logicalSize: size,
+                        allocatedSize: size,
+                        descendantFileCount: 1,
+                        modifiedAt: now.addingTimeInterval(-Double(fileIndex) * 86_400),
+                        category: fileIndex.isMultiple(of: 2) ? .code : .other
+                    )
+                )
+            }
+            entries.append(
+                FileEntry(
+                    path: folderPath,
+                    name: "Folder-\(folderIndex)",
+                    isDirectory: true,
+                    logicalSize: folderSize,
+                    allocatedSize: folderSize,
+                    descendantFileCount: filesPerFolder,
+                    modifiedAt: now,
+                    category: .other
+                )
+            )
+        }
+        let headerEntries = [
+            FileEntry(path: "/", name: "/", isDirectory: true, logicalSize: totalSize, allocatedSize: totalSize, descendantFileCount: totalFiles, modifiedAt: now, category: .other),
+            FileEntry(path: "/Users", name: "Users", isDirectory: true, logicalSize: totalSize, allocatedSize: totalSize, descendantFileCount: totalFiles, modifiedAt: now, category: .other),
+            FileEntry(path: "/Users/alice", name: "alice", isDirectory: true, logicalSize: totalSize, allocatedSize: totalSize, descendantFileCount: totalFiles, modifiedAt: now, category: .other),
+        ]
+        let snapshot = ScanSnapshot(
+            rootPath: "/",
+            volumeName: "Macintosh HD",
+            startedAt: now.addingTimeInterval(-5),
+            finishedAt: now,
+            options: ScanOptions(),
+            entries: headerEntries + entries
+        )
+
+        let index = DiskSnapshotIndex(url: directory.appendingPathComponent("concurrent.reliefscan"))
+        try await index.build(from: snapshot)
+
+        let heavyTask = Task {
+            try await index.categorySummaries(under: "/Users/alice")
+        }
+        let bucketsTask = Task {
+            try await index.ageBuckets(under: "/Users/alice", now: now)
+        }
+        let aliceChildren = try await index.children(of: "/Users/alice")
+        let folderZeroChildren = try await index.children(of: "/Users/alice/Folder-0")
+        #expect(aliceChildren.count == folderCount)
+        #expect(folderZeroChildren.count == filesPerFolder)
+
+        let categories = try await heavyTask.value
+        let buckets = try await bucketsTask.value
+        #expect(categories.reduce(0) { $0 + $1.fileCount } == totalFiles)
+        #expect(buckets.reduce(0) { $0 + $1.fileCount } == totalFiles)
+
+        let cancelledTask = Task {
+            try await index.search("item", scopePath: "/Users/alice")
+        }
+        cancelledTask.cancel()
+        do {
+            _ = try await cancelledTask.value
+        } catch is CancellationError {
+            // Expected when cancellation interrupts or preempts the query.
+        }
+        #expect(try await index.children(of: "/Users/alice/Folder-1").count == filesPerFolder)
+    }
+
     @Test("Rules and cleanup history persist atomically")
     func ruleStoreRoundTrip() async throws {
         let directory = try makeTemporaryDirectory()

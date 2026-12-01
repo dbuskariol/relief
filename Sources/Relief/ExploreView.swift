@@ -176,14 +176,27 @@ struct ExploreView: View {
     private var exploreContent: some View {
         switch model.exploreViewMode {
         case .treemap:
-            TreemapView(
-                entries: model.visibleEntries,
-                selectedID: model.selectedEntryID,
-                onActivate: model.navigate
-            )
-            .padding(14)
+            if model.isLoadingDirectory && !model.hasActiveFilters {
+                ProgressView("Opening folder…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.isSearching && model.visibleEntries.isEmpty {
+                ProgressView("Searching…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                TreemapView(
+                    entries: model.visibleEntries,
+                    selectedID: model.selectedEntryID,
+                    onActivate: model.navigate
+                )
+                .padding(14)
+            }
         case .list:
-            FileListView(entries: model.visibleEntries)
+            if model.isLoadingDirectory && !model.hasActiveFilters {
+                ProgressView("Opening folder…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                FileListView(entries: model.visibleEntries)
+            }
         case .types:
             if let category = model.categoryFilter {
                 FacetResultsView(
@@ -268,7 +281,11 @@ private struct BreadcrumbView: View {
         guard let metadata = model.currentScanMetadata else { return [] }
         let root = metadata.rootPath
         var result = [BreadcrumbPart(path: root, title: metadata.displayName)]
-        guard model.focus != root else { return result }
+        guard model.focus != root,
+              FilePath.isStandardizedDescendant(model.focus, of: root)
+        else {
+            return result
+        }
         let suffix = model.focus.dropFirst(root.count).split(separator: "/")
         var path = root
         for component in suffix {
@@ -285,7 +302,7 @@ private struct FileListView: View {
     @State private var hoveredEntryID: UUID?
 
     var body: some View {
-        if entries.isEmpty, !model.isSearching {
+        if entries.isEmpty, !model.isSearching, !model.isLoadingDirectory {
             ContentUnavailableView(
                 "No Matching Items",
                 systemImage: "line.3.horizontal.decrease.circle",
