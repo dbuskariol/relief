@@ -1,85 +1,52 @@
 # Releasing Relief
 
-Relief uses the same fail-closed distribution shape as Reccy and Delta: a universal Developer ID app, Hardened Runtime, inside-out nested signing, Apple notarization, stapled app and DMG, Sparkle EdDSA signatures, checksums, and a source-bound release manifest.
+Relief uses the shared, fail-closed CI and release pipeline in [`dbuskariol/macos-release-kit`](https://github.com/dbuskariol/macos-release-kit) (`.github/workflows/ci.yml` and `.github/workflows/release.yml`).
 
-## Required operator state
+Every release produces a universal (`arm64` + `x86_64`) Developer ID-signed `.app` with Hardened Runtime, Apple notarization and stapling for both the app and `.dmg`, an EdDSA-signed Sparkle 2 `.zip` and `appcast.xml`, `SHA256SUMS`, `release.json`, and archived dSYMs/notarization logs.
 
-- a `Developer ID Application` identity;
-- the intended Apple development team;
-- a product-specific Sparkle Ed25519 key whose public half is embedded in `Packaging/Relief.app.plist`;
-- the team-wide `Reccy Notary` Keychain profile already used by Reccy and
-  Delta, or App Store Connect API-key variables;
-- a clean worktree on the exact `v<MARKETING_VERSION>` tag for finalization.
+## Required GitHub Secrets (`release` environment)
+
+Configure these secrets in the protected `release` GitHub Actions environment:
+
+| Secret | Purpose |
+| :--- | :--- |
+| `DEVELOPER_ID_P12_BASE64` | Base64-encoded Developer ID Application `.p12` |
+| `DEVELOPER_ID_P12_PASSWORD` | Password for the `.p12` |
+| `APPLE_DEVELOPMENT_TEAM` | 10-character Apple Team ID |
+| `APP_STORE_CONNECT_KEY_P8_BASE64` | Base64-encoded App Store Connect API `.p8` key |
+| `APP_STORE_CONNECT_KEY_ID` | App Store Connect API Key ID |
+| `APP_STORE_CONNECT_ISSUER_ID` | App Store Connect API Issuer ID |
+| `SPARKLE_PRIVATE_KEY_BASE64` | Base64-encoded Sparkle 2 EdDSA private key matching `SUPublicEDKey` in `Packaging/Relief.app.plist` |
 
 Never commit a Sparkle private key, App Store Connect key, Developer ID export, notary credential, or Keychain dump.
 
 ## Local verification
 
-```sh
-Scripts/verify-ci.sh
-```
-
-This validates scripts and property lists, runs all Swift tests, checks the Git diff, builds an ad-hoc Release app with external DerivedData, verifies its nested signature, and checks bundle metadata.
-
-## Rehearsal
+Before tagging a release, verify locally:
 
 ```sh
-RELIEF_ALLOW_DIRTY=1 Scripts/release.sh prepare
+make verify
 ```
 
-The rehearsal requires a real Developer ID identity and product-specific Sparkle public key, builds and validates the universal archive, creates notarization payloads and a signed DMG, but does not contact Apple or publish.
+This regenerates `Relief.xcodeproj` from `project.yml`, runs the `ReliefCoreTests` suite, checks `git diff --check`, and builds an unsigned universal (`arm64` + `x86_64`) Release app with external DerivedData.
 
-`RELIEF_ALLOW_DIRTY=1` is rehearsal-only. `finalize` rejects a dirty worktree regardless of operator convenience.
+## Cutting a release
 
-## Finalization
-
-```sh
-RELIEF_NOTARY_KEYCHAIN_PROFILE="Reccy Notary" \
-RELIEF_DEVELOPMENT_TEAM="BJCVJ5G7MJ" \
-RELIEF_SPARKLE_KEY_ACCOUNT="relief-ed25519" \
-RELIEF_RELEASE_TAG="v<MARKETING_VERSION>" \
-Scripts/release.sh finalize
-```
-
-The notarization profile is intentionally shared across the three products:
-Apple notarization authenticates the developer team, while Relief retains its
-own bundle identifier, Developer ID signature, Sparkle key, appcast, and release
-artifacts.
-
-Finalization:
-
-1. asserts clean source and exact version/tag agreement;
-2. archives and exports a universal Developer ID app;
-3. validates nested signatures, runtime, entitlements, privacy, helper, updater, feed URL, and key;
-4. submits the app payload to Apple;
-5. staples and Gatekeeper-assesses the app;
-6. creates the signed Sparkle ZIP and release notes;
-7. creates, notarizes, staples, and validates the APFS DMG;
-8. generates the signed appcast with phased rollout and LZFSE deltas;
-9. writes SHA-256 checksums and `release.json`.
-
-Scripts never create a Git tag, push source, create a GitHub repository, or publish a GitHub release. Those are separate explicit external actions.
-
-## Artifacts
-
-Generated output lives under `dist` and is never hand-edited:
-
-- `Relief.app`
-- `Relief.xcarchive`
-- `symbols/Relief-<version>-<build>.dSYM.zip`
-- `notarization/*.json`
-- `updates/Relief-<version>-<build>.zip`
-- `updates/Relief-<version>-<build>.dmg`
-- `updates/Relief-<version>-<build>.md`
-- `updates/appcast.xml`
-- `updates/SHA256SUMS`
-- `updates/release.json`
-
-## GitHub release automation
-
-The tag workflow is fail-closed behind the repository variable
-`RELIEF_RELEASE_AUTOMATION_ENABLED=true`. Enable it only after the protected
-`release` environment contains the Developer ID, App Store Connect, team, and
-Sparkle private-key secrets declared in `.github/workflows/release.yml`.
-Until then, tags intentionally skip publishing instead of producing a partial
-or unsigned release.
+1. Update `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `project.yml` and regenerate `Relief.xcodeproj` (`make generate`).
+2. Update `Documentation/RELEASE_NOTES.md` for the new version.
+3. Run `make verify` (and `swift test`) and commit the release preparation changes on `main`.
+4. Tag and push:
+   ```sh
+   git tag v<MARKETING_VERSION>
+   git push origin v<MARKETING_VERSION>
+   ```
+5. GitHub Actions (`.github/workflows/release.yml` → `macos-release-kit/.github/workflows/release-macos.yml@main`) automatically:
+   - imports the Developer ID certificate into an ephemeral keychain;
+   - builds and validates the signed universal Release `.app` and archives dSYMs;
+   - notarizes and staples `Relief.app` via `notarytool`;
+   - packages the Sparkle 2 `.zip` and generates the EdDSA-signed `appcast.xml`;
+   - creates, signs, notarizes, staples, and mount-verifies the `.dmg`;
+   - writes `SHA256SUMS` and `release.json`;
+   - uploads notarization logs, dSYMs, and manifests as workflow artifacts;
+   - publishes the GitHub Release; and
+   - destroys all temporary signing and notarization credentials.

@@ -2,9 +2,19 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$ROOT_DIR/Scripts/lib/relief-release.sh"
+RELIEF_EXPECTED_BUNDLE_ID="com.relief.mac"
+RELIEF_EXPECTED_MINIMUM_SYSTEM="26.0"
 
-DERIVED_DATA="${RELIEF_DERIVED_DATA:-$(relief_default_derived_data Development)}"
+relief_fail() {
+  printf 'Error: %s\n' "$*" >&2
+  exit 1
+}
+
+relief_plist_value() {
+  /usr/libexec/PlistBuddy -c "Print :$1" "$2" 2>/dev/null
+}
+
+DERIVED_DATA="${RELIEF_DERIVED_DATA:-$HOME/Library/Developer/Xcode/DerivedData/Relief/Development}"
 INSTALL_PATH="${RELIEF_INSTALL_PATH:-/Applications/Relief.app}"
 BUILT_APP="$DERIVED_DATA/Build/Products/Debug/Relief.app"
 SIGNING_IDENTITY="${RELIEF_CODESIGN_IDENTITY:-}"
@@ -38,7 +48,8 @@ MESSAGE
 fi
 
 "$ROOT_DIR/Scripts/build-icon.sh"
-relief_generate_xcode_project "$ROOT_DIR"
+command -v xcodegen >/dev/null 2>&1 || relief_fail "xcodegen is required to generate Relief.xcodeproj"
+xcodegen generate --spec "$ROOT_DIR/project.yml"
 XCODE_ARGS=(
   -project "$ROOT_DIR/Relief.xcodeproj" \
   -scheme Relief \
