@@ -8,10 +8,27 @@ struct ExploreView: View {
         @Bindable var model = model
         VStack(spacing: 0) {
             WorkspaceHeader(title: "Explore", subtitle: exploreSubtitle) {
-                Button {
-                    model.chooseAndScan()
-                } label: {
-                    Label("New Scan", systemImage: "viewfinder")
+                HStack(spacing: 10) {
+                    if model.hasSelectedScan {
+                        Picker("View", selection: $model.exploreViewMode) {
+                            ForEach(ExploreViewMode.allCases) { mode in
+                                Label(mode.rawValue, systemImage: mode.symbol)
+                                    .labelStyle(.iconOnly)
+                                    .help(mode.rawValue)
+                                    .tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 196)
+                        .accessibilityLabel("Explore view mode")
+                        .reliefTooltip("Choose how files in the current folder are visualized.")
+                    }
+                    Button {
+                        model.chooseAndScan()
+                    } label: {
+                        Label("New Scan", systemImage: "viewfinder")
+                    }
                 }
             }
             Divider()
@@ -45,29 +62,6 @@ struct ExploreView: View {
         .background(ReliefTheme.background)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .navigationTitle("Explore")
-        .toolbar {
-            ToolbarItem {
-                Picker("View", selection: $model.exploreViewMode) {
-                    ForEach(ExploreViewMode.allCases) { mode in
-                        Label(mode.rawValue, systemImage: mode.symbol).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(minWidth: 240, idealWidth: 350, maxWidth: 350)
-                .reliefTooltip("Choose how files in the current folder are visualized.")
-            }
-        }
-        .inspector(isPresented: $model.isInspectorPresented) {
-            Group {
-                if let entry = model.informationEntry {
-                    EntryInspector(entry: entry)
-                } else {
-                    ProgressView("Loading Info…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-            .inspectorColumnWidth(300)
-        }
     }
 
     private var exploreSubtitle: String {
@@ -546,7 +540,7 @@ private struct BreakdownRowCard: View {
     }
 }
 
-private struct EntryInspector: View {
+struct EntryInspector: View {
     @Environment(ReliefAppModel.self) private var model
     var entry: FileEntry
 
